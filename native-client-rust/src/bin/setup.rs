@@ -189,10 +189,24 @@ fn start_setup_ipc_server(rt: Arc<InstallerRuntime>) -> u16 {
                     }
                     ("POST", "/local/setup/save-server") => {
                         let addr = body["server_addr"].as_str().unwrap_or("").trim();
-                        if let Some(ref exe) = *rt_c.installed_exe.lock().unwrap() {
-                            if let Some(dir) = exe.parent() {
-                                let ini = dir.join("framelink_client.ini");
-                                let _ = std::fs::write(ini, format!("server={}\n", addr));
+                        if !addr.is_empty() {
+                            let appdata = std::env::var("APPDATA")
+                                .or_else(|_| std::env::var("LOCALAPPDATA"))
+                                .map(PathBuf::from)
+                                .unwrap_or_else(|_| std::env::temp_dir());
+                            let cfg_dir = appdata.join("FrameLink");
+                            let _ = std::fs::create_dir_all(&cfg_dir);
+                            let ini = cfg_dir.join("settings.ini");
+                            if let Ok(existing) = std::fs::read_to_string(&ini) {
+                                let mut lines: Vec<String> = existing
+                                    .lines()
+                                    .filter(|l| !l.trim_start().starts_with("server="))
+                                    .map(|l| l.to_string())
+                                    .collect();
+                                lines.insert(0, format!("server={}", addr));
+                                let _ = std::fs::write(&ini, lines.join("\n") + "\n");
+                            } else {
+                                let _ = std::fs::write(&ini, format!("server={}\n", addr));
                             }
                         }
                         write_json(&mut s, 200, &json!({ "ok": true }));

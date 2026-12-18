@@ -205,42 +205,60 @@ export const AudioRouterModal: React.FC<Props> = ({ audio, onToast, onClose }) =
               </select>
             </div>
 
-            {/* Routing checkboxes: Capture Card Y-Splitter (Recommended, zero LAN corruption!) AND/OR LAN */}
-            <div className="p-2.5 rounded-[2px] bg-[#14161b] border border-[#2d323d] space-y-1.5 text-[11px]">
+            {/* Quick 3-Mode Mic Routing Selector + Independent Checkboxes */}
+            <div className="p-2.5 rounded-[2px] bg-[#14161b] border border-[#2d323d] space-y-2 text-[11px]">
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span className="text-[#9aa1ae] mr-1">Mic Route:</span>
+                <button
+                  onClick={() => setCfg({ route_mic_to_hdmi: true, send_mic_to_ubuntu: false })}
+                  className={`px-2 py-0.5 app-btn ${
+                    cfg.route_mic_to_hdmi && !cfg.send_mic_to_ubuntu ? "!bg-[#16a34a] !border-[#22c55e] !text-white font-semibold" : ""
+                  }`}
+                >
+                  Capture Card Y-Splitter Only
+                </button>
+                <button
+                  onClick={() => setCfg({ route_mic_to_hdmi: false, send_mic_to_ubuntu: true })}
+                  className={`px-2 py-0.5 app-btn ${
+                    !cfg.route_mic_to_hdmi && cfg.send_mic_to_ubuntu ? "!bg-[#2563eb] !border-[#3b82f6] !text-white font-semibold" : ""
+                  }`}
+                >
+                  Ethernet / LAN Only
+                </button>
+                <button
+                  onClick={() => setCfg({ route_mic_to_hdmi: true, send_mic_to_ubuntu: true })}
+                  className={`px-2 py-0.5 app-btn ${
+                    cfg.route_mic_to_hdmi && cfg.send_mic_to_ubuntu ? "!bg-[#2b5ea8] !border-[#4b83d6] !text-white font-semibold" : ""
+                  }`}
+                >
+                  Both (Capture + LAN)
+                </button>
+              </div>
               <label className="flex items-center gap-2 cursor-pointer text-[#e2e5eb]">
                 <input
                   type="checkbox"
-                  checked={cfg.route_mic_to_hdmi}
-                  onChange={(e) => setCfg({ route_mic_to_hdmi: e.target.checked })}
+                  checked={cfg.mic_compressor}
+                  onChange={(e) => setCfg({ mic_compressor: e.target.checked })}
                   className="w-3.5 h-3.5 accent-[#22c55e]"
                 />
                 <span>
-                  <b>Route Mic to Capture Card via Y-Splitter</b>{" "}
-                  <span className="text-[#86efac]">(Recommended — Zero Ethernet corruption, mixes cleanly with Desktop audio!)</span>
+                  <b>Auto Voice Boost + Soft Limiter</b>{" "}
+                  <span className="text-[#86efac]">(Makes quiet mics loud &amp; broadcast-clear without clipping!)</span>
                 </span>
-              </label>
-              <label className="flex items-center gap-2 cursor-pointer text-[#cbd2de]">
-                <input
-                  type="checkbox"
-                  checked={cfg.send_mic_to_ubuntu}
-                  onChange={(e) => setCfg({ send_mic_to_ubuntu: e.target.checked })}
-                  className="w-3.5 h-3.5 accent-[#3b82f6]"
-                />
-                <span>Also Send Mic Over Ethernet / LAN to Ubuntu (separate server mixer track)</span>
               </label>
             </div>
 
             <div className="grid grid-cols-2 gap-4">
               <label className="space-y-1">
                 <div className="flex justify-between text-[11px] text-[#cbd2de]">
-                  <span>Mic Voice Level (Gain)</span>
+                  <span>Mic Voice Level (Boost up to 1000%)</span>
                   <span className="font-mono text-[#93c5fd]">{Math.round(cfg.mic_gain * 100)}%</span>
                 </div>
                 <input
                   type="range"
                   min={0}
-                  max={4}
-                  step={0.05}
+                  max={10}
+                  step={0.1}
                   value={cfg.mic_gain}
                   onChange={(e) => setCfg({ mic_gain: Number(e.target.value) })}
                   className="w-full"
@@ -280,6 +298,10 @@ export const AudioRouterModal: React.FC<Props> = ({ audio, onToast, onClose }) =
             </div>
 
             {audio.mic_error && <div className="text-[11px] text-[#f87171]">{audio.mic_error}</div>}
+          </div>
+
+          <div className="text-[10px] text-[#8d96a6] px-1">
+            All Audio Router toggles, Mic levels, Y-Splitter devices, and boost settings are saved automatically in %AppData%\FrameLink\settings.ini and restored on every launch.
           </div>
         </div>
       </div>

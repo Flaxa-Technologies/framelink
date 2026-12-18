@@ -16,6 +16,7 @@ pub struct AudioRoutingConfig {
     pub mic_gain: f32,
     pub mic_muted: bool,
     pub mic_noise_gate_db: f32, // -90 = disabled, -60..-20 = active threshold
+    pub mic_compressor: bool,   // Soft-knee broadcast voice booster + limiter
     pub route_mic_to_hdmi: bool,
     pub send_mic_to_ubuntu: bool,
 
@@ -31,9 +32,10 @@ impl Default for AudioRoutingConfig {
         Self {
             mic_enabled: false,
             mic_device: String::new(),
-            mic_gain: 1.0,
+            mic_gain: 1.5,
             mic_muted: false,
             mic_noise_gate_db: -90.0,
+            mic_compressor: true,
             route_mic_to_hdmi: true,
             send_mic_to_ubuntu: false,
             splitter_enabled: false,
@@ -52,6 +54,7 @@ pub struct SharedAudioState {
     pub mic_gain_x1000: AtomicU32,
     pub mic_muted_atomic: AtomicBool,
     pub mic_gate_db_i32: std::sync::atomic::AtomicI32,
+    pub mic_compressor_atomic: AtomicBool,
     pub splitter_gain_x1000: AtomicU32,
     pub input_devices: Mutex<Vec<String>>,
     pub output_devices: Mutex<Vec<String>>,
@@ -75,9 +78,10 @@ impl SharedAudioState {
             cfg: Mutex::new(AudioRoutingConfig::default()),
             cfg_gen: AtomicU64::new(1),
             refresh_requested: AtomicBool::new(true),
-            mic_gain_x1000: AtomicU32::new(1000),
+            mic_gain_x1000: AtomicU32::new(1500),
             mic_muted_atomic: AtomicBool::new(false),
             mic_gate_db_i32: std::sync::atomic::AtomicI32::new(-90),
+            mic_compressor_atomic: AtomicBool::new(true),
             splitter_gain_x1000: AtomicU32::new(1000),
             input_devices: Mutex::new(Vec::new()),
             output_devices: Mutex::new(Vec::new()),
@@ -126,10 +130,12 @@ impl SharedAudioState {
             let mut g = self.cfg.lock().unwrap();
             f(&mut g);
             self.mic_gain_x1000
-                .store((g.mic_gain.clamp(0.0, 4.0) * 1000.0) as u32, Ordering::Relaxed);
+                .store((g.mic_gain.clamp(0.0, 10.0) * 1000.0) as u32, Ordering::Relaxed);
             self.mic_muted_atomic.store(g.mic_muted, Ordering::Relaxed);
             self.mic_gate_db_i32
                 .store(g.mic_noise_gate_db.round() as i32, Ordering::Relaxed);
+            self.mic_compressor_atomic
+                .store(g.mic_compressor, Ordering::Relaxed);
             self.splitter_gain_x1000
                 .store((g.splitter_gain.clamp(0.0, 2.0) * 1000.0) as u32, Ordering::Relaxed);
         }
@@ -142,6 +148,18 @@ struct LinearResampler {
     out_rate: u32,
     phase: f64,
     prev: [f32; 2],
+}
+
+#[inline]
+fn soft_limit(x: f32) -> f32 {
+    // Transparent linear region up to +-0.65, smooth tanh ceiling up to +-0.97 so boosted voices never harsh-clip
+    let ax = x.abs();
+    if ax <= 0.65 {
+        x
+    } else {
+        let sign = x.signum();
+        sign * (0.65 + 0.32 * ((ax - 0.65) / 0.35).tanh())
+    }
 }
 
 impl LinearResampler {
@@ -165,8 +183,8 @@ impl LinearResampler {
         if self.in_rate == self.out_rate {
             out_i16.reserve(frames.len() * 2);
             for &[l, r] in frames {
-                let lg = (l * gain).clamp(-1.0, 1.0);
-                let rg = (r * gain).clamp(-1.0, 1.0);
+                let lg = soft_limit(l * gain);
+                let rg = soft_limit(r * gain);
                 sum_sq += (lg * lg + rg * rg) as f64 * 0.5;
                 count += 1;
                 out_i16.push((lg * 32767.0) as i16);
@@ -185,8 +203,8 @@ impl LinearResampler {
                     frames[(idx - 1) as usize]
                 };
                 let b = frames[(idx as usize).min(frames.len() - 1)];
-                let l = ((a[0] + (b[0] - a[0]) * frac) * gain).clamp(-1.0, 1.0);
-                let r = ((a[1] + (b[1] - a[1]) * frac) * gain).clamp(-1.0, 1.0);
+                let l = soft_limit((a[0] + (b[0] - a[0]) * frac) * gain);
+                let r = soft_limit((a[1] + (b[1] - a[1]) * frac) * gain);
                 sum_sq += (l * l + r * r) as f64 * 0.5;
                 count += 1;
                 out_i16.push((l * 32767.0) as i16);
@@ -254,7 +272,14 @@ fn spawn_ws_audio_sender(
     thread::spawn(move || {
         while !stop_flag.load(Ordering::Relaxed) && !net.stop_flag.load(Ordering::Relaxed) {
             let ws_base = net.ws_url();
-            let ws_url = ws_base.replace("/ws/telemetry", &format!("/ws/audio-in/{}", channel_name));
+            if ws_base.is_empty() {
+                thread::sleep(Duration::from_millis(800));
+                continue;
+            }
+            let ws_root = ws_base
+                .trim_end_matches("/ws/telemetry")
+                .trim_end_matches('/');
+            let ws_url = format!("{}/ws/audio-in/{}", ws_root, channel_name);
             crate::diag::log("AUDIO_WS", &format!("connecting {}", ws_url));
             match tungstenite::connect(&ws_url) {
                 Ok((mut socket, _)) => {
@@ -725,7 +750,16 @@ pub fn spawn_audio_routing_supervisor(audio: Arc<SharedAudioState>, net: Arc<Sha
                                         if gate_db > -85.0 && raw_db < gate_db {
                                             return 0.0;
                                         }
-                                        gain_audio.mic_gain_x1000.load(Ordering::Relaxed) as f32 / 1000.0
+                                        let base_gain = gain_audio.mic_gain_x1000.load(Ordering::Relaxed) as f32 / 1000.0;
+                                        if gain_audio.mic_compressor_atomic.load(Ordering::Relaxed) && raw_db > -58.0 {
+                                            // Adaptive vocal boost: brings quiet -36dB..-20dB mics smoothly up to broadcast level
+                                            let target_db = -14.0_f32;
+                                            let needed_db = (target_db - raw_db).clamp(0.0, 14.0);
+                                            let auto_mult = 10.0_f32.powf(needed_db / 20.0);
+                                            (base_gain * auto_mult).min(16.0)
+                                        } else {
+                                            base_gain
+                                        }
                                     });
 
                                     match build_pcm_capture_stream(

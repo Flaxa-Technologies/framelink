@@ -55,6 +55,16 @@ export interface StreamTargetConfig {
   encoder: string;
 }
 
+export interface VideoColorConfig {
+  enabled: boolean;
+  brightness: number;
+  contrast: number;
+  saturation: number;
+  gamma: number;
+  hue: number;
+  sharpness: number;
+}
+
 export interface StudioConfig {
   capture: {
     video_device: string;
@@ -67,6 +77,7 @@ export interface StudioConfig {
     audio_channels: number;
     auto_start: boolean;
   };
+  video_color?: VideoColorConfig;
   audio: {
     master_volume: number;
     master_muted: boolean;

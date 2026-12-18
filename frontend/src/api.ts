@@ -148,6 +148,7 @@ export interface LocalAudioState {
     mic_gain: number;
     mic_muted: boolean;
     mic_noise_gate_db: number;
+    mic_compressor: boolean;
     route_mic_to_hdmi: boolean;
     send_mic_to_ubuntu: boolean;
     splitter_enabled: boolean;

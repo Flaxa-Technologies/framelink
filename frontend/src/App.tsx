@@ -57,6 +57,7 @@ import {
 import { AudioRouterModal } from "./components/AudioRouterModal";
 import { CanvasStage } from "./components/CanvasStage";
 import { ChatHudModal } from "./components/ChatHudModal";
+import { ColorGradeModal, DEFAULT_VIDEO_COLOR } from "./components/ColorGradeModal";
 import { ContextMenu, type ContextMenuItem } from "./components/ContextMenu";
 import { GameChatHud } from "./components/GameChatHud";
 import { InspectorDrawer } from "./components/InspectorDrawer";
@@ -129,6 +130,7 @@ function StudioApp() {
   const [showInspector, setShowInspector] = useState(false);
   const [showChatPane, setShowChatPane] = useState(true);
   const [showChatHudModal, setShowChatHudModal] = useState(false);
+  const [showColorModal, setShowColorModal] = useState(false);
   const [showRecordings, setShowRecordings] = useState(false);
   const [showSettings, setShowSettings] = useState(false);
   const [showAudioRouter, setShowAudioRouter] = useState(false);
@@ -664,6 +666,11 @@ function StudioApp() {
           ]
         : []),
       {
+        label: "Video Color Grading (Brightness / Contrast / Vibrance)...",
+        icon: <Sliders className="w-3.5 h-3.5" />,
+        onClick: () => setShowColorModal(true),
+      },
+      {
         label: "Refresh Capture Card (Stream-Safe)",
         icon: <RefreshCw className="w-3.5 h-3.5" />,
         onClick: () => api.refreshCapture().then(() => showToast("Capture card refreshed (stream-safe)")),
@@ -736,7 +743,7 @@ function StudioApp() {
             </span>
           )}
           <span className="font-semibold text-[#cbd2de]">FrameLink</span>
-          <span className="font-mono">v{local?.app_version || "1.3.0"}</span>
+          <span className="font-mono">v{local?.app_version || "1.4.0"}</span>
         </div>
       </nav>
 
@@ -852,6 +859,16 @@ function StudioApp() {
           )}
 
           <button
+            onClick={() => setShowColorModal(true)}
+            className={`flex items-center gap-1 px-2 py-1 app-btn ${
+              config?.video_color?.enabled ? "!bg-[#2b5ea8] !border-[#4b83d6] !text-white" : ""
+            }`}
+            title="Adjust Brightness, Contrast, Saturation, Gamma, Hue & Sharpness"
+          >
+            <Sliders className="w-3.5 h-3.5" /> Color
+          </button>
+
+          <button
             onClick={() => setShowChatPane((v) => !v)}
             className={`p-1 app-btn ${showChatPane ? "!bg-[#2b5ea8] !border-[#4b83d6] !text-white" : ""}`}
             title="Toggle Live Chat & Stream Tools Panel"
@@ -878,6 +895,7 @@ function StudioApp() {
               previewFps={previewFps}
               selectedSourceId={selectedSourceId}
               streamTools={tools}
+              videoColor={config?.video_color}
               onSelectSource={setSelectedSourceId}
               onUpdateSource={updateSource}
               onAddSource={addSource}
@@ -898,6 +916,7 @@ function StudioApp() {
               previewFps={previewFps}
               selectedSourceId={null}
               streamTools={tools}
+              videoColor={config?.video_color}
               onSelectSource={() => {}}
               onUpdateSource={() => {}}
               onAddSource={() => {}}
@@ -920,6 +939,7 @@ function StudioApp() {
             previewFps={previewFps}
             selectedSourceId={selectedSourceId}
             streamTools={tools}
+            videoColor={config?.video_color}
             onSelectSource={setSelectedSourceId}
             onUpdateSource={updateSource}
             onAddSource={addSource}
@@ -1238,35 +1258,25 @@ function StudioApp() {
               },
               {
                 label:
-                  desktop && local?.audio.cfg.route_mic_to_hdmi
+                  desktop && local?.audio.cfg.route_mic_to_hdmi && !local?.audio.cfg.send_mic_to_ubuntu
                     ? `Windows Mic → Capture${local.audio.mic_hdmi_active ? " ●" : ""}`
-                    : `Windows Mic${status?.audio.mic_connected ? " ●" : ""}`,
-                muted:
-                  desktop && local?.audio.cfg.route_mic_to_hdmi
-                    ? Boolean(local.audio.cfg.mic_muted)
-                    : Boolean(config?.audio.mic_muted),
-                vol:
-                  desktop && local?.audio.cfg.route_mic_to_hdmi
-                    ? local.audio.cfg.mic_gain
-                    : config?.audio.mic_volume ?? 1,
-                maxVol: desktop && local?.audio.cfg.route_mic_to_hdmi ? 4 : 2,
-                dbL:
-                  desktop && local?.audio.cfg.route_mic_to_hdmi
-                    ? local.audio.mic_rms_db
-                    : status?.audio.mic_rms_l_db ?? -90,
-                dbR:
-                  desktop && local?.audio.cfg.route_mic_to_hdmi
-                    ? local.audio.mic_rms_db
-                    : status?.audio.mic_rms_r_db ?? -90,
+                    : desktop && local?.audio.cfg.send_mic_to_ubuntu && !local?.audio.cfg.route_mic_to_hdmi
+                    ? `Windows Mic → LAN${local.audio.mic_ws_connected ? " ●" : ""}`
+                    : `Windows Mic${local?.audio.mic_active || status?.audio.mic_connected ? " ●" : ""}`,
+                muted: desktop && local ? Boolean(local.audio.cfg.mic_muted) : Boolean(config?.audio.mic_muted),
+                vol: desktop && local ? local.audio.cfg.mic_gain : config?.audio.mic_volume ?? 1,
+                maxVol: desktop ? 10 : 2,
+                dbL: desktop && local ? local.audio.mic_rms_db : status?.audio.mic_rms_l_db ?? -90,
+                dbR: desktop && local ? local.audio.mic_rms_db : status?.audio.mic_rms_r_db ?? -90,
                 onMute: () => {
-                  if (desktop && local?.audio.cfg.route_mic_to_hdmi) {
+                  if (desktop && local) {
                     localApi.setAudio({ mic_muted: !local.audio.cfg.mic_muted }).catch(() => {});
                   } else {
                     updateAudio({ mic_muted: !config?.audio.mic_muted });
                   }
                 },
                 onVol: (v: number) => {
-                  if (desktop && local?.audio.cfg.route_mic_to_hdmi) {
+                  if (desktop && local) {
                     localApi.setAudio({ mic_gain: v }).catch(() => {});
                   } else {
                     updateAudio({ mic_volume: v });
@@ -1497,6 +1507,17 @@ function StudioApp() {
           onRefresh={reloadAll}
           onToast={showToast}
           onClose={() => setShowRecordings(false)}
+        />
+      )}
+
+      {showColorModal && config && (
+        <ColorGradeModal
+          color={config.video_color || DEFAULT_VIDEO_COLOR}
+          onChange={(nextColor) => {
+            setConfig({ ...config, video_color: nextColor });
+            api.putConfig({ video_color: nextColor }).catch(() => {});
+          }}
+          onClose={() => setShowColorModal(false)}
         />
       )}
 

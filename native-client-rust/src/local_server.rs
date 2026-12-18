@@ -80,14 +80,21 @@ impl AppRuntime {
         p.server_addr = self.net.raw_addr();
         {
             let acfg = self.audio.cfg.lock().unwrap();
+            p.mic_enabled = acfg.mic_enabled;
             p.mic_device = acfg.mic_device.clone();
+            p.mic_gain = acfg.mic_gain;
+            p.mic_muted = acfg.mic_muted;
+            p.mic_noise_gate_db = acfg.mic_noise_gate_db;
+            p.mic_compressor = acfg.mic_compressor;
             p.route_mic_to_hdmi = acfg.route_mic_to_hdmi;
             p.send_mic_to_ubuntu = acfg.send_mic_to_ubuntu;
+            p.splitter_enabled = acfg.splitter_enabled;
             p.loopback_device = acfg.loopback_device.clone();
             p.hdmi_target_device = acfg.hdmi_target_device.clone();
             p.send_desktop_to_ubuntu = acfg.send_desktop_to_ubuntu;
-            p.mic_noise_gate_db = acfg.mic_noise_gate_db;
+            p.splitter_gain = acfg.splitter_gain;
         }
+        p.download_dir = self.media.download_dir.lock().unwrap().clone();
         {
             let hk = self.hotkeys.lock().unwrap();
             p.shortcuts = hk.actions.clone();
@@ -208,6 +215,7 @@ impl AppRuntime {
                     "mic_gain": acfg.mic_gain,
                     "mic_muted": acfg.mic_muted,
                     "mic_noise_gate_db": acfg.mic_noise_gate_db,
+                    "mic_compressor": acfg.mic_compressor,
                     "route_mic_to_hdmi": acfg.route_mic_to_hdmi,
                     "send_mic_to_ubuntu": acfg.send_mic_to_ubuntu,
                     "splitter_enabled": acfg.splitter_enabled,
@@ -291,9 +299,10 @@ pub fn start_local_ipc_server(rt: Arc<AppRuntime>) -> u16 {
                         rt_c.audio.update_cfg(|c| {
                             if let Some(v) = body_json["mic_enabled"].as_bool() { c.mic_enabled = v; }
                             if let Some(v) = body_json["mic_device"].as_str() { c.mic_device = v.to_string(); }
-                            if let Some(v) = body_json["mic_gain"].as_f64() { c.mic_gain = (v as f32).clamp(0.0, 4.0); }
+                            if let Some(v) = body_json["mic_gain"].as_f64() { c.mic_gain = (v as f32).clamp(0.0, 10.0); }
                             if let Some(v) = body_json["mic_muted"].as_bool() { c.mic_muted = v; }
                             if let Some(v) = body_json["mic_noise_gate_db"].as_f64() { c.mic_noise_gate_db = (v as f32).clamp(-90.0, -15.0); }
+                            if let Some(v) = body_json["mic_compressor"].as_bool() { c.mic_compressor = v; }
                             if let Some(v) = body_json["route_mic_to_hdmi"].as_bool() { c.route_mic_to_hdmi = v; }
                             if let Some(v) = body_json["send_mic_to_ubuntu"].as_bool() { c.send_mic_to_ubuntu = v; }
                             if let Some(v) = body_json["splitter_enabled"].as_bool() { c.splitter_enabled = v; }
@@ -449,6 +458,7 @@ pub fn start_local_ipc_server(rt: Arc<AppRuntime>) -> u16 {
                         if let Some(dir) = rfd::FileDialog::new().pick_folder() {
                             let s_dir = dir.to_string_lossy().to_string();
                             *rt_c.media.download_dir.lock().unwrap() = s_dir.clone();
+                            rt_c.persist_prefs();
                             write_json(&mut s, 200, &json!({ "dir": s_dir }));
                         } else {
                             write_json(&mut s, 200, &json!({ "dir": Value::Null }));

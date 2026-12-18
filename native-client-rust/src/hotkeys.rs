@@ -194,13 +194,20 @@ pub struct ClientPrefs {
     pub shortcuts: HashMap<ShortcutAction, Option<KeyCombo>>,
     pub scene_hotkeys: HashMap<String, KeyCombo>,
     pub source_hotkeys: HashMap<String, KeyCombo>,
+    pub mic_enabled: bool,
     pub mic_device: String,
+    pub mic_gain: f32,
+    pub mic_muted: bool,
+    pub mic_compressor: bool,
     pub route_mic_to_hdmi: bool,
     pub send_mic_to_ubuntu: bool,
+    pub splitter_enabled: bool,
     pub loopback_device: String,
     pub hdmi_target_device: String,
     pub send_desktop_to_ubuntu: bool,
+    pub splitter_gain: f32,
     pub mic_noise_gate_db: f32,
+    pub download_dir: String,
     pub dock_height: f32,
     pub preview_fps: u32,
     pub chat_platform: String,
@@ -230,34 +237,41 @@ pub fn load_client_prefs(path: &Path) -> ClientPrefs {
         shortcuts: default_shortcuts(),
         scene_hotkeys: HashMap::new(),
         source_hotkeys: HashMap::new(),
+        mic_enabled: false,
         mic_device: String::new(),
+        mic_gain: 1.5,
+        mic_muted: false,
+        mic_compressor: true,
         route_mic_to_hdmi: true,
         send_mic_to_ubuntu: false,
+        splitter_enabled: false,
         loopback_device: String::new(),
         hdmi_target_device: String::new(),
         send_desktop_to_ubuntu: false,
+        splitter_gain: 1.0,
         mic_noise_gate_db: -90.0,
+        download_dir: String::new(),
         dock_height: 248.0,
         preview_fps: 20,
         chat_platform: "youtube".into(),
         chat_target: String::new(),
-        chat_hud_opacity: 0.55,
-        chat_hud_bg_color: "#0d1016".into(),
+        chat_hud_opacity: 0.0,
+        chat_hud_bg_color: "#000000".into(),
         chat_hud_msg_bg_color: "#000000".into(),
-        chat_hud_msg_bg_opacity: 0.25,
-        chat_hud_text_color: "#f3f4f6".into(),
+        chat_hud_msg_bg_opacity: 0.0,
+        chat_hud_text_color: "#ffffff".into(),
         chat_hud_author_color: "#38bdf8".into(),
         chat_hud_use_custom_author_color: false,
         chat_hud_border_color: "#3b82f6".into(),
         chat_hud_show_border: false,
         chat_hud_text_shadow: true,
         chat_hud_font_size: 14.0,
-        chat_hud_font_bold: false,
+        chat_hud_font_bold: true,
         chat_hud_compact: false,
         chat_hud_show_badges: true,
         chat_hud_show_stats: true,
         chat_hud_align: "left".into(),
-        chat_hud_corner_radius: 6.0,
+        chat_hud_corner_radius: 0.0,
     };
     let Ok(raw) = std::fs::read_to_string(path) else {
         return prefs;
@@ -274,12 +288,27 @@ pub fn load_client_prefs(path: &Path) -> ClientPrefs {
             let val = v.trim();
             match key {
                 "server" if !val.is_empty() => prefs.server_addr = val.to_string(),
+                "mic_enabled" => prefs.mic_enabled = val == "true",
                 "mic_device" => prefs.mic_device = val.to_string(),
+                "mic_gain" => {
+                    if let Ok(g) = val.parse::<f32>() {
+                        prefs.mic_gain = g.clamp(0.0, 10.0);
+                    }
+                }
+                "mic_muted" => prefs.mic_muted = val == "true",
+                "mic_compressor" => prefs.mic_compressor = val != "false",
                 "route_mic_to_hdmi" => prefs.route_mic_to_hdmi = val != "false",
                 "send_mic_to_ubuntu" => prefs.send_mic_to_ubuntu = val == "true",
+                "splitter_enabled" => prefs.splitter_enabled = val == "true",
                 "loopback_device" => prefs.loopback_device = val.to_string(),
                 "hdmi_target_device" => prefs.hdmi_target_device = val.to_string(),
                 "send_desktop_to_ubuntu" => prefs.send_desktop_to_ubuntu = val == "true",
+                "splitter_gain" => {
+                    if let Ok(g) = val.parse::<f32>() {
+                        prefs.splitter_gain = g.clamp(0.0, 2.0);
+                    }
+                }
+                "download_dir" if !val.is_empty() => prefs.download_dir = val.to_string(),
                 "mic_noise_gate_db" => {
                     if let Ok(g) = val.parse::<f32>() {
                         prefs.mic_noise_gate_db = g.clamp(-90.0, -15.0);
@@ -355,15 +384,22 @@ pub fn load_client_prefs(path: &Path) -> ClientPrefs {
 
 pub fn save_client_prefs(path: &Path, prefs: &ClientPrefs) {
     let mut out = format!(
-        "server={}\nmic_device={}\nroute_mic_to_hdmi={}\nsend_mic_to_ubuntu={}\nloopback_device={}\nhdmi_target_device={}\nsend_desktop_to_ubuntu={}\nmic_noise_gate_db={:.0}\ndock_height={:.0}\npreview_fps={}\nchat_platform={}\nchat_target={}\nchat_hud_opacity={:.2}\nchat_hud_bg_color={}\nchat_hud_msg_bg_color={}\nchat_hud_msg_bg_opacity={:.2}\nchat_hud_text_color={}\nchat_hud_author_color={}\nchat_hud_use_custom_author_color={}\nchat_hud_border_color={}\nchat_hud_show_border={}\nchat_hud_text_shadow={}\nchat_hud_font_size={:.0}\nchat_hud_font_bold={}\nchat_hud_compact={}\nchat_hud_show_badges={}\nchat_hud_show_stats={}\nchat_hud_align={}\nchat_hud_corner_radius={:.0}\n",
+        "server={}\nmic_enabled={}\nmic_device={}\nmic_gain={:.2}\nmic_muted={}\nmic_compressor={}\nroute_mic_to_hdmi={}\nsend_mic_to_ubuntu={}\nsplitter_enabled={}\nloopback_device={}\nhdmi_target_device={}\nsend_desktop_to_ubuntu={}\nsplitter_gain={:.2}\nmic_noise_gate_db={:.0}\ndownload_dir={}\ndock_height={:.0}\npreview_fps={}\nchat_platform={}\nchat_target={}\nchat_hud_opacity={:.2}\nchat_hud_bg_color={}\nchat_hud_msg_bg_color={}\nchat_hud_msg_bg_opacity={:.2}\nchat_hud_text_color={}\nchat_hud_author_color={}\nchat_hud_use_custom_author_color={}\nchat_hud_border_color={}\nchat_hud_show_border={}\nchat_hud_text_shadow={}\nchat_hud_font_size={:.0}\nchat_hud_font_bold={}\nchat_hud_compact={}\nchat_hud_show_badges={}\nchat_hud_show_stats={}\nchat_hud_align={}\nchat_hud_corner_radius={:.0}\n",
         prefs.server_addr.trim(),
+        prefs.mic_enabled,
         prefs.mic_device,
+        prefs.mic_gain,
+        prefs.mic_muted,
+        prefs.mic_compressor,
         prefs.route_mic_to_hdmi,
         prefs.send_mic_to_ubuntu,
+        prefs.splitter_enabled,
         prefs.loopback_device,
         prefs.hdmi_target_device,
         prefs.send_desktop_to_ubuntu,
+        prefs.splitter_gain,
         prefs.mic_noise_gate_db,
+        prefs.download_dir,
         prefs.dock_height,
         prefs.preview_fps,
         prefs.chat_platform,
@@ -401,10 +437,15 @@ pub fn save_client_prefs(path: &Path, prefs: &ClientPrefs) {
     for (oid, combo) in &prefs.source_hotkeys {
         out.push_str(&format!("source_key_{}={}\n", oid, combo.serialize()));
     }
-    let path_owned = path.to_path_buf();
-    thread::spawn(move || {
-        let _ = std::fs::write(path_owned, out);
-    });
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let tmp = path.with_extension("ini.tmp");
+    if std::fs::write(&tmp, &out).is_ok() {
+        let _ = std::fs::rename(&tmp, path);
+    } else {
+        let _ = std::fs::write(path, &out);
+    }
 }
 
 pub fn spawn_global_hotkey_thread(

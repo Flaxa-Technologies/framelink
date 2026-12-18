@@ -24,7 +24,8 @@ import {
   ZoomOut,
 } from "lucide-react";
 import { serverUrl } from "../api";
-import type { Scene, SceneSource, StreamToolsStatus } from "../types";
+import type { Scene, SceneSource, StreamToolsStatus, VideoColorConfig } from "../types";
+import { videoColorToCssFilter } from "./ColorGradeModal";
 import { ContextMenu, type ContextMenuItem } from "./ContextMenu";
 
 interface Props {
@@ -36,6 +37,7 @@ interface Props {
   previewFps: number;
   selectedSourceId: string | null;
   streamTools?: StreamToolsStatus;
+  videoColor?: VideoColorConfig;
   onSelectSource: (id: string | null) => void;
   onUpdateSource: (id: string, patch: Partial<SceneSource>) => void;
   onAddSource: (type: SceneSource["type"]) => void;
@@ -57,6 +59,7 @@ export const CanvasStage: React.FC<Props> = ({
   previewFps,
   selectedSourceId,
   streamTools,
+  videoColor,
   onSelectSource,
   onUpdateSource,
   onAddSource,
@@ -302,6 +305,7 @@ export const CanvasStage: React.FC<Props> = ({
                       src={serverUrl(`/api/preview/mjpeg?fps=${previewFps}`)}
                       alt="Live HDMI"
                       draggable={false}
+                      style={{ filter: videoColorToCssFilter(videoColor) }}
                       className="w-full h-full object-cover pointer-events-none"
                     />
                   ) : (

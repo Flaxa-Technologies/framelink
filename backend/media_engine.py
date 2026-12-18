@@ -785,6 +785,36 @@ class MediaEngine:
             filters.append(f"adelay={offset_ms}|{offset_ms}")
         return ",".join(filters)
 
+    def _build_color_filter(self, vaapi: bool = False) -> str:
+        c = self.config.get("video_color") or {}
+        if not c.get("enabled", False):
+            return ""
+        b = max(-0.5, min(0.5, float(c.get("brightness", 0.0) or 0.0)))
+        ct = max(0.5, min(2.0, float(c.get("contrast", 1.0) or 1.0)))
+        sat = max(0.0, min(2.5, float(c.get("saturation", 1.0) or 1.0)))
+        gam = max(0.5, min(2.0, float(c.get("gamma", 1.0) or 1.0)))
+        hue = max(-180.0, min(180.0, float(c.get("hue", 0.0) or 0.0)))
+        sharp = max(0.0, min(2.0, float(c.get("sharpness", 0.0) or 0.0)))
+        neutral = (
+            abs(b) < 0.005
+            and abs(ct - 1.0) < 0.005
+            and abs(sat - 1.0) < 0.005
+            and abs(gam - 1.0) < 0.005
+            and abs(hue) < 0.5
+            and sharp < 0.05
+        )
+        if neutral:
+            return ""
+        if vaapi:
+            # Intel VAAPI GPU procamp filter (0% CPU): b in [-100,100], c in [0,10], s in [0,10], h in [-180,180]
+            return f"procamp_vaapi=b={b * 100.0:.1f}:c={ct:.3f}:s={sat:.3f}:h={hue:.1f}"
+        parts = [f"eq=brightness={b:.3f}:contrast={ct:.3f}:saturation={sat:.3f}:gamma={gam:.3f}"]
+        if abs(hue) >= 0.5:
+            parts.append(f"hue=h={hue:.1f}")
+        if sharp >= 0.05:
+            parts.append(f"unsharp=5:5:{sharp:.2f}:5:5:0.0")
+        return ",".join(parts)
+
     def _build_audio_mix_args(
         self, base_input_idx: int, reset_pts: bool
     ) -> tuple[list[str], list[str], list[str]]:
@@ -1020,10 +1050,12 @@ class MediaEngine:
             x264_crf = max(15, min(30, int(rec_cfg.get("x264_crf", 21))))
 
             pure_hdmi = is_pure_passthrough_scene(scene, primary_dev)
+            cpu_color = self._build_color_filter(vaapi=False)
+            color_part = f"{cpu_color}," if cpu_color else ""
             if pure_hdmi:
                 extra_aud_in, aud_fparts, aud_map = self._build_audio_mix_args(1, reset_pts=False)
                 fps_part = f"fps={target_fps}," if target_fps != int(self.config["capture"].get("fps", 60)) else ""
-                vfilter = f"[0:v:0]{fps_part}format=yuv420p[vout]"
+                vfilter = f"[0:v:0]{fps_part}{color_part}format=yuv420p[vout]"
                 full_fcomplex = ";".join([vfilter, *aud_fparts]) if aud_fparts else vfilter
                 cmd = [
                     "ffmpeg",
@@ -1067,7 +1099,7 @@ class MediaEngine:
                 )
                 base_idx = 1 + extra_in.count("-i")
                 extra_aud_in, aud_fparts, aud_map = self._build_audio_mix_args(base_idx, reset_pts=reset_pts)
-                fcomplex_cpu = f"{fcomplex};{v_lbl}scale_vaapi=format=nv12,hwdownload,format=nv12[vx264]"
+                fcomplex_cpu = f"{fcomplex};{v_lbl}scale_vaapi=format=nv12,hwdownload,format=nv12,{color_part}format=yuv420p[vx264]"
                 full_fcomplex = ";".join([fcomplex_cpu, *aud_fparts]) if aud_fparts else fcomplex_cpu
                 cmd = [
                     "ffmpeg",
@@ -1127,6 +1159,10 @@ class MediaEngine:
             extra_in, fcomplex, v_lbl, _, reset_pts = build_scene_ffmpeg_inputs_and_filter(
                 scene, primary_dev, target_fps=target_fps, emit_preview_stream=False
             )
+            vaapi_color = self._build_color_filter(vaapi=True)
+            if vaapi_color:
+                fcomplex = f"{fcomplex};{v_lbl}{vaapi_color}[vcol]"
+                v_lbl = "[vcol]"
             base_idx = 1 + extra_in.count("-i")
             extra_aud_in, aud_fparts, aud_map = self._build_audio_mix_args(base_idx, reset_pts=reset_pts)
             full_fcomplex = ";".join([fcomplex, *aud_fparts]) if aud_fparts else fcomplex
@@ -1683,14 +1719,16 @@ class MediaEngine:
             has_crop = crop_x != 0 or crop_y != 0 or crop_w != 1920 or crop_h != 1080
             needs_pad = dx != 0 or dy != 0 or dw != cw or dh != ch
             fps_part = f"fps={fps},"
+            stream_color = self._build_color_filter(vaapi=False)
+            color_suffix = f",{stream_color}" if stream_color else ""
 
             if not has_crop and not needs_pad and dw == cw and dh == ch:
-                base_chain = f"[0:v]{fps_part}scale_vaapi=w={cw}:h={ch}:format=nv12,hwdownload,format=nv12,setpts=PTS-STARTPTS[base]"
+                base_chain = f"[0:v]{fps_part}scale_vaapi=w={cw}:h={ch}:format=nv12,hwdownload,format=nv12,setpts=PTS-STARTPTS{color_suffix}[base]"
             elif not has_crop:
                 base_chain = (
                     f"[0:v]{fps_part}scale_vaapi=w={dw}:h={dh}:format=nv12,"
                     f"pad_vaapi=w={cw}:h={ch}:x={dx}:y={dy}:color={bg_color},"
-                    f"hwdownload,format=nv12,setpts=PTS-STARTPTS[base]"
+                    f"hwdownload,format=nv12,setpts=PTS-STARTPTS{color_suffix}[base]"
                 )
             else:
                 parts = [
@@ -1701,6 +1739,8 @@ class MediaEngine:
                     parts.append(f"scale={dw}:{dh}:flags=fast_bilinear")
                 if needs_pad:
                     parts.append(f"pad={cw}:{ch}:{dx}:{dy}:color={bg_color}")
+                if stream_color:
+                    parts.append(stream_color)
                 base_chain = ",".join(parts) + "[base]"
 
             extra_in = [

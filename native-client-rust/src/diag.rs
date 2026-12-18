@@ -20,12 +20,12 @@ static UI_PHASE: Mutex<&'static str> = Mutex::new("init");
 static LAST_WATCHDOG_SEQ: AtomicU64 = AtomicU64::new(u64::MAX);
 
 pub fn log_path_default() -> PathBuf {
-    if let Ok(exe) = std::env::current_exe() {
-        if let Some(dir) = exe.parent() {
-            return dir.join("framelink_client.log");
-        }
-    }
-    PathBuf::from("framelink_client.log")
+    let base = std::env::var("LOCALAPPDATA")
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| std::env::temp_dir());
+    let dir = base.join("FrameLink");
+    let _ = std::fs::create_dir_all(&dir);
+    dir.join("framelink_client.log")
 }
 
 pub fn init_diag() {

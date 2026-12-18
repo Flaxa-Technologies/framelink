@@ -77,6 +77,15 @@ def default_config() -> dict[str, Any]:
             "audio_channels": 2,
             "auto_start": True,
         },
+        "video_color": {
+            "enabled": False,
+            "brightness": 0.0,
+            "contrast": 1.0,
+            "saturation": 1.0,
+            "gamma": 1.0,
+            "hue": 0.0,
+            "sharpness": 0.0,
+        },
         "audio": {
             "master_volume": 1.0,
             "master_muted": False,

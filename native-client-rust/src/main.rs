@@ -40,17 +40,30 @@ use ui_assets::{decode_window_icon, low_ram_webview_args, webview_data_dir};
 use updater::{spawn_check_for_updates, UpdateState};
 
 fn resolve_prefs_path() -> PathBuf {
-    let dir = std::env::current_exe()
-        .ok()
-        .and_then(|p| p.parent().map(|d| d.to_path_buf()))
-        .unwrap_or_else(|| PathBuf::from("."));
-    let primary = dir.join("framelink_client.ini");
+    // Always store settings in %AppData%\FrameLink\settings.ini (never inside Downloads or exe folder!)
+    let appdata = std::env::var("APPDATA")
+        .or_else(|_| std::env::var("LOCALAPPDATA"))
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| std::env::temp_dir());
+    let cfg_dir = appdata.join("FrameLink");
+    let _ = std::fs::create_dir_all(&cfg_dir);
+    let primary = cfg_dir.join("settings.ini");
     if primary.exists() {
         return primary;
     }
-    let legacy = dir.join("stream_studio_client.ini");
-    if legacy.exists() {
-        return legacy;
+    // One-time migration from legacy ini beside exe (if any)
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            for legacy_name in ["framelink_client.ini", "stream_studio_client.ini"] {
+                let legacy = dir.join(legacy_name);
+                if legacy.exists() {
+                    if let Ok(data) = std::fs::read(&legacy) {
+                        let _ = std::fs::write(&primary, data);
+                        break;
+                    }
+                }
+            }
+        }
     }
     primary
 }
@@ -368,13 +381,19 @@ fn main() {
     let net = SharedNetState::new(prefs.server_addr.clone());
     let audio = SharedAudioState::new();
     audio.update_cfg(|c| {
+        c.mic_enabled = prefs.mic_enabled;
         c.mic_device = prefs.mic_device.clone();
+        c.mic_gain = prefs.mic_gain;
+        c.mic_muted = prefs.mic_muted;
+        c.mic_noise_gate_db = prefs.mic_noise_gate_db;
+        c.mic_compressor = prefs.mic_compressor;
         c.route_mic_to_hdmi = prefs.route_mic_to_hdmi;
         c.send_mic_to_ubuntu = prefs.send_mic_to_ubuntu;
+        c.splitter_enabled = prefs.splitter_enabled;
         c.loopback_device = prefs.loopback_device.clone();
         c.hdmi_target_device = prefs.hdmi_target_device.clone();
         c.send_desktop_to_ubuntu = prefs.send_desktop_to_ubuntu;
-        c.mic_noise_gate_db = prefs.mic_noise_gate_db;
+        c.splitter_gain = prefs.splitter_gain;
     });
 
     let hk_bindings = Arc::new(Mutex::new(HotkeyBindings {
@@ -386,6 +405,9 @@ fn main() {
     let updater = Arc::new(Mutex::new(UpdateState::default()));
     let ubuntu = Arc::new(Mutex::new(UbuntuSetupState::default()));
     let media = LocalMediaState::new();
+    if !prefs.download_dir.trim().is_empty() {
+        *media.download_dir.lock().unwrap() = prefs.download_dir.clone();
+    }
 
     let hud_state = HudState {
         visible: false,
@@ -472,6 +494,7 @@ fn main() {
             Event::WindowEvent { window_id, event, .. } => {
                 if let WindowEvent::CloseRequested = event {
                     if window_id == main_id {
+                        rt.persist_prefs();
                         rt.net.stop_flag.store(true, Ordering::Relaxed);
                         hud_slot = None;
                         *control_flow = ControlFlow::Exit;
