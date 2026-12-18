@@ -1,0 +1,35 @@
+# Python & virtualenv
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+*.egg-info/
+
+# Frontend build deps
+frontend/node_modules/
+frontend/.vite/
+frontend/tsconfig.tsbuildinfo
+
+# Rust build artifacts & local cross-compile paths
+native-client-rust/target/
+native-client-rust/.cargo/config.toml
+native-client-rust/zig-ar-win.sh
+native-client-rust/zig-cc-win.sh
+native-client/
+
+# Runtime state, user secrets, recordings, logs & uploads (root-only so frontend/dist/assets & app icon stay tracked)
+/config/studio_config.json
+/config/.secret.key
+/config/stream_markers.json
+/recordings/
+/assets/
+/logs/
+*.log
+*.ini
+*.mkv
+*.mp4
+*.flv
+.env
+.DS_Store
+backend/test_phases_*.py
+backend/test_phase1_*.py
