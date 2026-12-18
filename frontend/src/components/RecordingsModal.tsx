@@ -1,6 +1,6 @@
 import React, { useState } from "react";
 import { CheckCircle2, Download, Film, HardDrive, Minimize2, Play, RefreshCw, Trash2, X } from "lucide-react";
-import { api, fmtBytes, fmtDuration } from "../api";
+import { api, fmtBytes, fmtDuration, serverUrl } from "../api";
 import type { CompressionStatus, RecordingItem, StudioStatus } from "../types";
 
 interface Props {
@@ -78,7 +78,7 @@ export const RecordingsModal: React.FC<Props> = ({
               </div>
               <video
                 key={playing}
-                src={`/api/recordings/${encodeURIComponent(playing)}/play`}
+                src={serverUrl(`/api/recordings/${encodeURIComponent(playing)}/play`)}
                 controls
                 autoPlay
                 className="w-full max-h-[340px] bg-black"
@@ -213,7 +213,7 @@ export const RecordingsModal: React.FC<Props> = ({
                       </button>
                     )}
                     <a
-                      href={`/api/recordings/${encodeURIComponent(r.filename)}/download`}
+                      href={serverUrl(`/api/recordings/${encodeURIComponent(r.filename)}/download`)}
                       download={r.filename}
                       className="flex items-center gap-1 px-2.5 py-1 rounded bg-[#182032] border border-[#2a3752] text-slate-200 hover:border-slate-400"
                     >

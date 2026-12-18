@@ -91,6 +91,10 @@ impl ShortcutAction {
             Self::DropMarker => "Drop Stream Highlight Marker",
         }
     }
+
+    pub fn from_key_id(id: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|a| a.key_id() == id)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -167,68 +171,6 @@ pub fn default_shortcuts() -> HashMap<ShortcutAction, Option<KeyCombo>> {
     m.insert(ShortcutAction::TogglePrivacyShield, Some(KeyCombo { ctrl: true, alt: false, shift: true, vk: b'H' as i32 }));
     m.insert(ShortcutAction::DropMarker, Some(KeyCombo { ctrl: true, alt: false, shift: true, vk: b'K' as i32 }));
     m
-}
-
-pub fn egui_key_to_vk(key: egui::Key) -> Option<i32> {
-    use egui::Key;
-    Some(match key {
-        Key::F1 => 0x70,
-        Key::F2 => 0x71,
-        Key::F3 => 0x72,
-        Key::F4 => 0x73,
-        Key::F5 => 0x74,
-        Key::F6 => 0x75,
-        Key::F7 => 0x76,
-        Key::F8 => 0x77,
-        Key::F9 => 0x78,
-        Key::F10 => 0x79,
-        Key::F11 => 0x7A,
-        Key::F12 => 0x7B,
-        Key::A => b'A' as i32,
-        Key::B => b'B' as i32,
-        Key::C => b'C' as i32,
-        Key::D => b'D' as i32,
-        Key::E => b'E' as i32,
-        Key::F => b'F' as i32,
-        Key::G => b'G' as i32,
-        Key::H => b'H' as i32,
-        Key::I => b'I' as i32,
-        Key::J => b'J' as i32,
-        Key::K => b'K' as i32,
-        Key::L => b'L' as i32,
-        Key::M => b'M' as i32,
-        Key::N => b'N' as i32,
-        Key::O => b'O' as i32,
-        Key::P => b'P' as i32,
-        Key::Q => b'Q' as i32,
-        Key::R => b'R' as i32,
-        Key::S => b'S' as i32,
-        Key::T => b'T' as i32,
-        Key::U => b'U' as i32,
-        Key::V => b'V' as i32,
-        Key::W => b'W' as i32,
-        Key::X => b'X' as i32,
-        Key::Y => b'Y' as i32,
-        Key::Z => b'Z' as i32,
-        Key::Num0 => b'0' as i32,
-        Key::Num1 => b'1' as i32,
-        Key::Num2 => b'2' as i32,
-        Key::Num3 => b'3' as i32,
-        Key::Num4 => b'4' as i32,
-        Key::Num5 => b'5' as i32,
-        Key::Num6 => b'6' as i32,
-        Key::Num7 => b'7' as i32,
-        Key::Num8 => b'8' as i32,
-        Key::Num9 => b'9' as i32,
-        Key::Space => 0x20,
-        Key::Insert => 0x2D,
-        Key::Delete => 0x2E,
-        Key::Home => 0x24,
-        Key::End => 0x23,
-        Key::PageUp => 0x21,
-        Key::PageDown => 0x22,
-        _ => return None,
-    })
 }
 
 pub fn vk_to_name(vk: i32) -> String {
@@ -398,7 +340,6 @@ pub fn spawn_global_hotkey_thread(
     paused_for_capture: Arc<AtomicBool>,
     net: Arc<crate::client::SharedNetState>,
     tx: mpsc::Sender<HotkeyTrigger>,
-    ctx: egui::Context,
 ) {
     #[cfg(windows)]
     {
@@ -413,7 +354,6 @@ pub fn spawn_global_hotkey_thread(
                     let shift = unsafe { (GetAsyncKeyState(VK_SHIFT) as u16 & 0x8000) != 0 };
                     let snap = bindings.lock().unwrap().clone();
                     let mut next_down: HashSet<String> = HashSet::new();
-                    let mut fired = false;
 
                     let combo_active = |combo: &KeyCombo| -> bool {
                         let key_down = unsafe { (GetAsyncKeyState(combo.vk) as u16 & 0x8000) != 0 };
@@ -426,7 +366,6 @@ pub fn spawn_global_hotkey_thread(
                                 let k = format!("a:{}", act.key_id());
                                 if !prev_down.contains(&k) {
                                     let _ = tx.send(HotkeyTrigger::Action(act));
-                                    fired = true;
                                 }
                                 next_down.insert(k);
                             }
@@ -438,7 +377,6 @@ pub fn spawn_global_hotkey_thread(
                             let k = format!("s:{}", sid);
                             if !prev_down.contains(&k) {
                                 let _ = tx.send(HotkeyTrigger::SwitchScene(sid.clone()));
-                                fired = true;
                             }
                             next_down.insert(k);
                         }
@@ -449,16 +387,12 @@ pub fn spawn_global_hotkey_thread(
                             let k = format!("o:{}", oid);
                             if !prev_down.contains(&k) {
                                 let _ = tx.send(HotkeyTrigger::ToggleSource(oid.clone()));
-                                fired = true;
                             }
                             next_down.insert(k);
                         }
                     }
 
                     prev_down = next_down;
-                    if fired {
-                        ctx.request_repaint();
-                    }
                 }
                 thread::sleep(Duration::from_millis(35));
             }
@@ -466,6 +400,6 @@ pub fn spawn_global_hotkey_thread(
     }
     #[cfg(not(windows))]
     {
-        let _ = (bindings, paused_for_capture, net, tx, ctx);
+        let _ = (bindings, paused_for_capture, net, tx);
     }
 }

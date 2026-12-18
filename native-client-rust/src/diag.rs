@@ -22,15 +22,15 @@ static LAST_WATCHDOG_SEQ: AtomicU64 = AtomicU64::new(u64::MAX);
 pub fn log_path_default() -> PathBuf {
     if let Ok(exe) = std::env::current_exe() {
         if let Some(dir) = exe.parent() {
-            return dir.join("stream_studio_client.log");
+            return dir.join("framelink_client.log");
         }
     }
-    PathBuf::from("stream_studio_client.log")
+    PathBuf::from("framelink_client.log")
 }
 
 pub fn init_diag() {
     let primary = log_path_default();
-    let fallback = std::env::temp_dir().join("stream_studio_client.log");
+    let fallback = std::env::temp_dir().join("framelink_client.log");
 
     let open_log = |p: &PathBuf| -> Option<(File, PathBuf)> {
         // Keep log concise (<2MB) across launches

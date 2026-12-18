@@ -1,0 +1,387 @@
+use std::net::TcpListener;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::thread;
+use std::time::Duration;
+
+use serde_json::{json, Value};
+use tao::event_loop::EventLoopProxy;
+
+use crate::audio::SharedAudioState;
+use crate::client::SharedNetState;
+use crate::hotkeys::{
+    default_shortcuts, save_client_prefs, ClientPrefs, HotkeyBindings, KeyCombo, ShortcutAction,
+};
+use crate::ubuntu_setup::{
+    spawn_ssh_install_server, spawn_ssh_scan_devices, spawn_test_existing_server, UbuntuSetupState,
+};
+use crate::ui_assets::{read_http_request, serve_static_asset, write_http_response, write_json};
+use crate::updater::{spawn_apply_self_update, spawn_check_for_updates, UpdateState, APP_VERSION};
+
+#[derive(Clone, Debug)]
+pub enum AppEvent {
+    SyncHud,
+    HudDrag,
+    HudResize,
+}
+
+#[derive(Clone)]
+pub struct HudState {
+    pub visible: bool,
+    pub locked: bool,
+    pub opacity: f32,
+    pub font_size: f32,
+    pub show_stats: bool,
+}
+
+pub struct AppRuntime {
+    pub prefs_path: PathBuf,
+    pub prefs: Mutex<ClientPrefs>,
+    pub first_run: AtomicBool,
+    pub net: Arc<SharedNetState>,
+    pub audio: Arc<SharedAudioState>,
+    pub hotkeys: Arc<Mutex<HotkeyBindings>>,
+    pub hotkeys_paused: Arc<AtomicBool>,
+    pub updater: Arc<Mutex<UpdateState>>,
+    pub ubuntu: Arc<Mutex<UbuntuSetupState>>,
+    pub hud: Mutex<HudState>,
+    pub toast: Mutex<(u64, String)>,
+    pub proxy: EventLoopProxy<AppEvent>,
+}
+
+impl AppRuntime {
+    pub fn push_toast(&self, msg: impl Into<String>) {
+        let mut g = self.toast.lock().unwrap();
+        g.0 = g.0.saturating_add(1);
+        g.1 = msg.into();
+    }
+
+    pub fn persist_prefs(&self) {
+        let mut p = self.prefs.lock().unwrap();
+        p.server_addr = self.net.raw_addr();
+        {
+            let acfg = self.audio.cfg.lock().unwrap();
+            p.mic_device = acfg.mic_device.clone();
+            p.loopback_device = acfg.loopback_device.clone();
+            p.hdmi_target_device = acfg.hdmi_target_device.clone();
+            p.send_desktop_to_ubuntu = acfg.send_desktop_to_ubuntu;
+            p.mic_noise_gate_db = acfg.mic_noise_gate_db;
+        }
+        {
+            let hk = self.hotkeys.lock().unwrap();
+            p.shortcuts = hk.actions.clone();
+            p.scene_hotkeys = hk.scenes.clone();
+            p.source_hotkeys = hk.sources.clone();
+        }
+        {
+            let h = self.hud.lock().unwrap();
+            p.chat_hud_opacity = h.opacity;
+            p.chat_hud_font_size = h.font_size;
+            p.chat_hud_show_stats = h.show_stats;
+        }
+        save_client_prefs(&self.prefs_path, &p);
+    }
+
+    pub fn build_state_json(&self) -> Value {
+        let acfg = self.audio.cfg.lock().unwrap().clone();
+        let in_devs = self.audio.input_devices.lock().unwrap().clone();
+        let out_devs = self.audio.output_devices.lock().unwrap().clone();
+        let mic_rms = *self.audio.mic_rms_db.lock().unwrap();
+        let mic_err = self.audio.mic_error.lock().unwrap().clone();
+        let desk_rms = *self.audio.desktop_rms_db.lock().unwrap();
+        let split_err = self.audio.splitter_error.lock().unwrap().clone();
+
+        let upd = self.updater.lock().unwrap().clone();
+        let ubu = self.ubuntu.lock().unwrap().to_json();
+        let hud = self.hud.lock().unwrap().clone();
+        let hk = self.hotkeys.lock().unwrap().clone();
+        let toast = self.toast.lock().unwrap().clone();
+
+        let actions_json: Vec<Value> = ShortcutAction::ALL
+            .iter()
+            .map(|act| {
+                let c = hk.actions.get(act).and_then(|o| o.as_ref());
+                json!({
+                    "id": act.key_id(),
+                    "label": act.label(),
+                    "combo": c.map(|k| k.format_label()).unwrap_or_default(),
+                    "raw": c.map(|k| k.serialize()).unwrap_or_else(|| "none".into()),
+                })
+            })
+            .collect();
+
+        let mut scenes_map = serde_json::Map::new();
+        for (sid, c) in &hk.scenes {
+            scenes_map.insert(
+                sid.clone(),
+                json!({ "combo": c.format_label(), "raw": c.serialize() }),
+            );
+        }
+        let mut sources_map = serde_json::Map::new();
+        for (oid, c) in &hk.sources {
+            sources_map.insert(
+                oid.clone(),
+                json!({ "combo": c.format_label(), "raw": c.serialize() }),
+            );
+        }
+
+        let avail_json = upd.available.map(|r| {
+            json!({
+                "version": r.version,
+                "notes": r.notes,
+                "exe_size_bytes": r.exe_size_bytes,
+            })
+        });
+
+        let toast_json = if toast.0 > 0 {
+            json!({ "seq": toast.0, "msg": toast.1 })
+        } else {
+            Value::Null
+        };
+
+        json!({
+            "app_version": APP_VERSION,
+            "server_addr": self.net.raw_addr(),
+            "first_run": self.first_run.load(Ordering::Relaxed),
+            "hud": {
+                "visible": hud.visible,
+                "locked": hud.locked,
+                "opacity": hud.opacity,
+                "font_size": hud.font_size,
+                "show_stats": hud.show_stats,
+            },
+            "audio": {
+                "input_devices": in_devs,
+                "output_devices": out_devs,
+                "cfg": {
+                    "mic_enabled": acfg.mic_enabled,
+                    "mic_device": acfg.mic_device,
+                    "mic_gain": acfg.mic_gain,
+                    "mic_muted": acfg.mic_muted,
+                    "mic_noise_gate_db": acfg.mic_noise_gate_db,
+                    "splitter_enabled": acfg.splitter_enabled,
+                    "loopback_device": acfg.loopback_device,
+                    "hdmi_target_device": acfg.hdmi_target_device,
+                    "send_desktop_to_ubuntu": acfg.send_desktop_to_ubuntu,
+                    "splitter_gain": acfg.splitter_gain,
+                },
+                "mic_active": self.audio.mic_active.load(Ordering::Relaxed),
+                "mic_ws_connected": self.audio.mic_ws_connected.load(Ordering::Relaxed),
+                "mic_rms_db": mic_rms,
+                "mic_error": mic_err,
+                "splitter_active": self.audio.splitter_active.load(Ordering::Relaxed),
+                "desktop_ws_connected": self.audio.desktop_ws_connected.load(Ordering::Relaxed),
+                "desktop_rms_db": desk_rms,
+                "splitter_error": split_err,
+            },
+            "updater": {
+                "version": APP_VERSION,
+                "checking": upd.checking,
+                "up_to_date": upd.up_to_date,
+                "downloading": upd.downloading,
+                "bytes_done": upd.bytes_done,
+                "total_bytes": upd.total_bytes,
+                "status_msg": upd.status_msg,
+                "error": upd.error,
+                "available": avail_json,
+            },
+            "ubuntu_setup": ubu,
+            "hotkeys": {
+                "actions": actions_json,
+                "scenes": scenes_map,
+                "sources": sources_map,
+            },
+            "last_toast": toast_json,
+        })
+    }
+}
+
+pub fn start_local_ipc_server(rt: Arc<AppRuntime>) -> u16 {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("Failed to bind local IPC server");
+    let port = listener.local_addr().unwrap().port();
+
+    thread::spawn(move || {
+        for stream in listener.incoming().flatten() {
+            let rt_c = rt.clone();
+            thread::spawn(move || {
+                let mut s = stream;
+                let _ = s.set_read_timeout(Some(Duration::from_secs(5)));
+                let _ = s.set_write_timeout(Some(Duration::from_secs(5)));
+                let Some(req) = read_http_request(&mut s) else {
+                    return;
+                };
+
+                if req.method == "OPTIONS" {
+                    write_http_response(&mut s, 204, "text/plain", b"", "no-store");
+                    return;
+                }
+
+                if req.method == "GET" && serve_static_asset(&mut s, &req.path) {
+                    return;
+                }
+
+                let body_json: Value = serde_json::from_slice(&req.body).unwrap_or(Value::Null);
+
+                match (req.method.as_str(), req.path.as_str()) {
+                    ("GET", "/local/state") => {
+                        let st = rt_c.build_state_json();
+                        write_json(&mut s, 200, &st);
+                    }
+                    ("POST", "/local/server") => {
+                        let addr = body_json["server_addr"].as_str().unwrap_or("");
+                        rt_c.net.set_server(addr);
+                        rt_c.first_run.store(false, Ordering::Relaxed);
+                        rt_c.persist_prefs();
+                        write_json(&mut s, 200, &json!({ "ok": true, "server_addr": rt_c.net.raw_addr() }));
+                    }
+                    ("POST", "/local/audio/config") => {
+                        rt_c.audio.update_cfg(|c| {
+                            if let Some(v) = body_json["mic_enabled"].as_bool() { c.mic_enabled = v; }
+                            if let Some(v) = body_json["mic_device"].as_str() { c.mic_device = v.to_string(); }
+                            if let Some(v) = body_json["mic_gain"].as_f64() { c.mic_gain = (v as f32).clamp(0.0, 4.0); }
+                            if let Some(v) = body_json["mic_muted"].as_bool() { c.mic_muted = v; }
+                            if let Some(v) = body_json["mic_noise_gate_db"].as_f64() { c.mic_noise_gate_db = (v as f32).clamp(-90.0, -15.0); }
+                            if let Some(v) = body_json["splitter_enabled"].as_bool() { c.splitter_enabled = v; }
+                            if let Some(v) = body_json["loopback_device"].as_str() { c.loopback_device = v.to_string(); }
+                            if let Some(v) = body_json["hdmi_target_device"].as_str() { c.hdmi_target_device = v.to_string(); }
+                            if let Some(v) = body_json["send_desktop_to_ubuntu"].as_bool() { c.send_desktop_to_ubuntu = v; }
+                            if let Some(v) = body_json["splitter_gain"].as_f64() { c.splitter_gain = (v as f32).clamp(0.0, 2.0); }
+                        });
+                        rt_c.persist_prefs();
+                        write_json(&mut s, 200, &json!({ "ok": true }));
+                    }
+                    ("POST", "/local/audio/refresh") => {
+                        rt_c.audio.request_refresh_devices();
+                        write_json(&mut s, 200, &json!({ "ok": true }));
+                    }
+                    ("POST", "/local/hud/config") => {
+                        {
+                            let mut h = rt_c.hud.lock().unwrap();
+                            if let Some(v) = body_json["visible"].as_bool() { h.visible = v; }
+                            if let Some(v) = body_json["locked"].as_bool() { h.locked = v; }
+                            if let Some(v) = body_json["opacity"].as_f64() { h.opacity = (v as f32).clamp(0.15, 0.98); }
+                            if let Some(v) = body_json["font_size"].as_f64() { h.font_size = (v as f32).clamp(10.0, 26.0); }
+                            if let Some(v) = body_json["show_stats"].as_bool() { h.show_stats = v; }
+                        }
+                        rt_c.persist_prefs();
+                        let _ = rt_c.proxy.send_event(AppEvent::SyncHud);
+                        write_json(&mut s, 200, &json!({ "ok": true }));
+                    }
+                    ("POST", "/local/hud/drag") => {
+                        let _ = rt_c.proxy.send_event(AppEvent::HudDrag);
+                        write_json(&mut s, 200, &json!({ "ok": true }));
+                    }
+                    ("POST", "/local/hud/resize") => {
+                        let _ = rt_c.proxy.send_event(AppEvent::HudResize);
+                        write_json(&mut s, 200, &json!({ "ok": true }));
+                    }
+                    ("POST", "/local/update/check") => {
+                        spawn_check_for_updates(rt_c.updater.clone(), false);
+                        write_json(&mut s, 200, &json!({ "ok": true }));
+                    }
+                    ("POST", "/local/update/apply") => {
+                        let rel = rt_c.updater.lock().unwrap().available.clone();
+                        if let Some(r) = rel {
+                            spawn_apply_self_update(rt_c.updater.clone(), r);
+                            write_json(&mut s, 200, &json!({ "ok": true }));
+                        } else {
+                            write_json(&mut s, 400, &json!({ "error": "No update available" }));
+                        }
+                    }
+                    ("POST", "/local/hotkeys/set") => {
+                        let kind = body_json["kind"].as_str().unwrap_or("");
+                        let id = body_json["id"].as_str().unwrap_or("");
+                        let raw = body_json["raw"].as_str().unwrap_or("none");
+                        let combo = KeyCombo::deserialize(raw);
+                        {
+                            let mut hk = rt_c.hotkeys.lock().unwrap();
+                            match kind {
+                                "action" => {
+                                    if let Some(act) = ShortcutAction::from_key_id(id) {
+                                        hk.actions.insert(act, combo);
+                                    }
+                                }
+                                "scene" => {
+                                    if let Some(c) = combo {
+                                        hk.scenes.insert(id.to_string(), c);
+                                    } else {
+                                        hk.scenes.remove(id);
+                                    }
+                                }
+                                "source" => {
+                                    if let Some(c) = combo {
+                                        hk.sources.insert(id.to_string(), c);
+                                    } else {
+                                        hk.sources.remove(id);
+                                    }
+                                }
+                                _ => {}
+                            }
+                        }
+                        rt_c.persist_prefs();
+                        write_json(&mut s, 200, &json!({ "ok": true }));
+                    }
+                    ("POST", "/local/hotkeys/reset") => {
+                        {
+                            let mut hk = rt_c.hotkeys.lock().unwrap();
+                            hk.actions = default_shortcuts();
+                            hk.scenes.clear();
+                            hk.sources.clear();
+                        }
+                        rt_c.persist_prefs();
+                        write_json(&mut s, 200, &json!({ "ok": true }));
+                    }
+                    ("POST", "/local/hotkeys/pause") => {
+                        let paused = body_json["paused"].as_bool().unwrap_or(false);
+                        rt_c.hotkeys_paused.store(paused, Ordering::Relaxed);
+                        write_json(&mut s, 200, &json!({ "ok": true }));
+                    }
+                    ("POST", "/local/ubuntu/reset") => {
+                        *rt_c.ubuntu.lock().unwrap() = UbuntuSetupState::default();
+                        write_json(&mut s, 200, &json!({ "ok": true }));
+                    }
+                    ("POST", "/local/ubuntu/test") => {
+                        let addr = body_json["addr"].as_str().unwrap_or("").to_string();
+                        spawn_test_existing_server(rt_c.ubuntu.clone(), addr);
+                        write_json(&mut s, 200, &json!({ "ok": true }));
+                    }
+                    ("POST", "/local/ubuntu/scan") => {
+                        let host = body_json["host"].as_str().unwrap_or("").to_string();
+                        let port = body_json["port"].as_str().unwrap_or("22").to_string();
+                        let user = body_json["user"].as_str().unwrap_or("ubuntu").to_string();
+                        let pass = body_json["pass"].as_str().unwrap_or("").to_string();
+                        let srv_port = body_json["server_port"].as_str().unwrap_or("8090").to_string();
+                        spawn_ssh_scan_devices(rt_c.ubuntu.clone(), host, port, user, pass, srv_port);
+                        write_json(&mut s, 200, &json!({ "ok": true }));
+                    }
+                    ("POST", "/local/ubuntu/install") => {
+                        let host = body_json["host"].as_str().unwrap_or("").to_string();
+                        let port = body_json["port"].as_str().unwrap_or("22").to_string();
+                        let user = body_json["user"].as_str().unwrap_or("ubuntu").to_string();
+                        let pass = body_json["pass"].as_str().unwrap_or("").to_string();
+                        let srv_port = body_json["server_port"].as_str().unwrap_or("8090").to_string();
+                        let video = body_json["video"].as_str().unwrap_or("/dev/video0").to_string();
+                        let audio = body_json["audio"].as_str().unwrap_or("").to_string();
+                        spawn_ssh_install_server(
+                            rt_c.ubuntu.clone(),
+                            host,
+                            port,
+                            user,
+                            pass,
+                            srv_port,
+                            video,
+                            audio,
+                        );
+                        write_json(&mut s, 200, &json!({ "ok": true }));
+                    }
+                    _ => {
+                        write_json(&mut s, 404, &json!({ "error": "Not found" }));
+                    }
+                }
+            });
+        }
+    });
+
+    port
+}

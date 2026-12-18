@@ -52,7 +52,7 @@ pub fn is_newer_version(remote: &str, local: &str) -> bool {
     parse_semver(remote) > parse_semver(local)
 }
 
-pub fn spawn_check_for_updates(state: Arc<Mutex<UpdateState>>, ctx: egui::Context, silent: bool) {
+pub fn spawn_check_for_updates(state: Arc<Mutex<UpdateState>>, silent: bool) {
     {
         let mut g = state.lock().unwrap();
         if g.checking || g.downloading {
@@ -64,7 +64,6 @@ pub fn spawn_check_for_updates(state: Arc<Mutex<UpdateState>>, ctx: egui::Contex
             g.status_msg = "Checking GitHub Releases...".into();
         }
     }
-    ctx.request_repaint();
 
     thread::spawn(move || {
         let agent = ureq::AgentBuilder::new()
@@ -142,11 +141,10 @@ pub fn spawn_check_for_updates(state: Arc<Mutex<UpdateState>>, ctx: egui::Contex
                 }
             }
         }
-        ctx.request_repaint();
     });
 }
 
-pub fn spawn_apply_self_update(state: Arc<Mutex<UpdateState>>, rel: ReleaseInfo, ctx: egui::Context) {
+pub fn spawn_apply_self_update(state: Arc<Mutex<UpdateState>>, rel: ReleaseInfo) {
     {
         let mut g = state.lock().unwrap();
         if g.downloading {
@@ -158,7 +156,6 @@ pub fn spawn_apply_self_update(state: Arc<Mutex<UpdateState>>, rel: ReleaseInfo,
         g.error = None;
         g.status_msg = format!("Downloading FrameLink v{}...", rel.version);
     }
-    ctx.request_repaint();
 
     thread::spawn(move || {
         let res: Result<PathBuf, String> = (|| {
@@ -205,7 +202,6 @@ pub fn spawn_apply_self_update(state: Arc<Mutex<UpdateState>>, rel: ReleaseInfo,
                 if let Ok(mut g) = state.lock() {
                     g.bytes_done = done;
                 }
-                ctx.request_repaint();
             }
             f.flush().ok();
             drop(f);
@@ -261,7 +257,6 @@ pub fn spawn_apply_self_update(state: Arc<Mutex<UpdateState>>, rel: ReleaseInfo,
                     g.downloading = false;
                     g.status_msg = "Update downloaded! Restarting FrameLink...".into();
                 }
-                ctx.request_repaint();
                 thread::sleep(Duration::from_millis(350));
                 std::process::exit(0);
             }
@@ -269,7 +264,6 @@ pub fn spawn_apply_self_update(state: Arc<Mutex<UpdateState>>, rel: ReleaseInfo,
                 let mut g = state.lock().unwrap();
                 g.downloading = false;
                 g.error = Some(e);
-                ctx.request_repaint();
             }
         }
     });

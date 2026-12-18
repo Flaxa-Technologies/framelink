@@ -2,292 +2,268 @@
 
 #[path = "../ubuntu_setup.rs"]
 mod ubuntu_setup;
+#[path = "../ui_assets.rs"]
+mod ui_assets;
+#[path = "../wv2_loader.rs"]
+mod wv2_loader;
 
+use std::net::TcpListener;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
+use std::thread;
+use std::time::Duration;
 
-use eframe::egui;
-use egui::{Color32, RichText, Rounding, Stroke, Vec2};
+use serde_json::{json, Value};
+use tao::dpi::LogicalSize;
+use tao::event::{Event, WindowEvent};
+use tao::event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy};
+use tao::window::WindowBuilder;
+use wry::{WebContext, WebViewBuilder};
+#[cfg(windows)]
+use wry::WebViewBuilderExtWindows;
 
-use ubuntu_setup::{render_ubuntu_wizard_ui, UbuntuSetupState};
+use ubuntu_setup::{
+    spawn_ssh_install_server, spawn_ssh_scan_devices, spawn_test_existing_server, UbuntuSetupState,
+};
+use ui_assets::{
+    decode_window_icon, low_ram_webview_args, read_http_request, serve_static_asset,
+    webview_data_dir, write_http_response, write_json,
+};
 
 const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
 const EMBEDDED_APP_EXE: &[u8] =
     include_bytes!("../../target/x86_64-pc-windows-gnu/release/FrameLink.exe");
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum InstallerPhase {
-    InstallOptions,
-    UbuntuWizard,
-    Complete,
+#[derive(Clone, Debug)]
+enum SetupEvent {
+    Close,
 }
 
-struct FrameLinkInstallerApp {
-    phase: InstallerPhase,
-    install_dir: String,
+struct InstallerRuntime {
+    default_dir: String,
+    installed_exe: Mutex<Option<PathBuf>>,
+    ubuntu: Arc<Mutex<UbuntuSetupState>>,
+    proxy: EventLoopProxy<SetupEvent>,
+}
+
+fn perform_install(
+    install_dir: &str,
     desktop_shortcut: bool,
     start_menu_shortcut: bool,
     register_uninstall: bool,
-    install_error: Option<String>,
-    installed_exe_path: Option<PathBuf>,
-    configured_server: Option<String>,
-    ubuntu_state: Arc<Mutex<UbuntuSetupState>>,
+) -> Result<PathBuf, String> {
+    let dir = PathBuf::from(install_dir.trim());
+    if dir.as_os_str().is_empty() {
+        return Err("Install directory cannot be empty".into());
+    }
+    std::fs::create_dir_all(&dir).map_err(|e| format!("Failed to create folder: {}", e))?;
+    let exe_path = dir.join("FrameLink.exe");
+    std::fs::write(&exe_path, EMBEDDED_APP_EXE)
+        .map_err(|e| format!("Failed to write FrameLink.exe (close FrameLink if running): {}", e))?;
+
+    let uninst_path = dir.join("Uninstall.bat");
+    let dir_str = dir.to_string_lossy().to_string();
+    let uninst_bat = format!(
+        "@echo off\r\n\
+         echo Uninstalling FrameLink...\r\n\
+         taskkill /F /IM FrameLink.exe >nul 2>&1\r\n\
+         del /q \"%USERPROFILE%\\Desktop\\FrameLink.lnk\" >nul 2>&1\r\n\
+         del /q \"%APPDATA%\\Microsoft\\Windows\\Start Menu\\Programs\\FrameLink.lnk\" >nul 2>&1\r\n\
+         reg delete \"HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\FrameLink\" /f >nul 2>&1\r\n\
+         start \"\" /b cmd /c \"timeout /t 2 /nobreak >nul & rmdir /s /q \\\"{dir_str}\\\"\"\r\n"
+    );
+    let _ = std::fs::write(&uninst_path, uninst_bat);
+
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x08000000;
+
+        let exe_ps = exe_path.to_string_lossy().replace('\'', "''");
+        let dir_ps = dir.to_string_lossy().replace('\'', "''");
+        let uninst_ps = uninst_path.to_string_lossy().replace('\'', "''");
+        let mut ps = String::from("$ws = New-Object -ComObject WScript.Shell;\n");
+        if desktop_shortcut {
+            ps.push_str(&format!(
+                "$s = $ws.CreateShortcut(\"$env:USERPROFILE\\Desktop\\FrameLink.lnk\"); \
+                 $s.TargetPath = '{exe_ps}'; $s.WorkingDirectory = '{dir_ps}'; \
+                 $s.Description = 'FrameLink'; $s.Save();\n"
+            ));
+        }
+        if start_menu_shortcut {
+            ps.push_str(&format!(
+                "$s2 = $ws.CreateShortcut(\"$env:APPDATA\\Microsoft\\Windows\\Start Menu\\Programs\\FrameLink.lnk\"); \
+                 $s2.TargetPath = '{exe_ps}'; $s2.WorkingDirectory = '{dir_ps}'; \
+                 $s2.Description = 'FrameLink'; $s2.Save();\n"
+            ));
+        }
+        if register_uninstall {
+            let sz_kb = (EMBEDDED_APP_EXE.len() / 1024).max(1);
+            ps.push_str(&format!(
+                "$reg = 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\FrameLink'; \
+                 New-Item -Path $reg -Force | Out-Null; \
+                 Set-ItemProperty -Path $reg -Name DisplayName -Value 'FrameLink'; \
+                 Set-ItemProperty -Path $reg -Name Publisher -Value 'Flaxa Studios'; \
+                 Set-ItemProperty -Path $reg -Name DisplayVersion -Value '{APP_VERSION}'; \
+                 Set-ItemProperty -Path $reg -Name DisplayIcon -Value '{exe_ps}'; \
+                 Set-ItemProperty -Path $reg -Name InstallLocation -Value '{dir_ps}'; \
+                 Set-ItemProperty -Path $reg -Name UninstallString -Value 'cmd /c \"{uninst_ps}\"'; \
+                 Set-ItemProperty -Path $reg -Name EstimatedSize -Value {sz_kb} -Type DWord;\n"
+            ));
+        }
+        let _ = std::process::Command::new("powershell")
+            .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", &ps])
+            .creation_flags(CREATE_NO_WINDOW)
+            .status();
+    }
+
+    Ok(exe_path)
 }
 
-impl FrameLinkInstallerApp {
-    fn new(cc: &eframe::CreationContext<'_>) -> Self {
-        let mut style = (*cc.egui_ctx.style()).clone();
-        style.spacing.item_spacing = Vec2::new(8.0, 7.0);
-        style.spacing.button_padding = Vec2::new(12.0, 7.0);
-        let mut v = egui::Visuals::dark();
-        v.window_fill = Color32::from_rgb(13, 17, 26);
-        v.panel_fill = Color32::from_rgb(11, 15, 23);
-        v.extreme_bg_color = Color32::from_rgb(8, 10, 16);
-        v.widgets.inactive.bg_fill = Color32::from_rgb(22, 30, 46);
-        v.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, Color32::from_rgb(44, 58, 86));
-        v.widgets.inactive.rounding = Rounding::same(6.0);
-        v.widgets.hovered.bg_fill = Color32::from_rgb(30, 44, 68);
-        v.widgets.hovered.bg_stroke = Stroke::new(1.0_f32, Color32::from_rgb(56, 189, 248));
-        style.visuals = v;
-        cc.egui_ctx.set_style(style);
+fn start_setup_ipc_server(rt: Arc<InstallerRuntime>) -> u16 {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("Failed to bind setup IPC");
+    let port = listener.local_addr().unwrap().port();
 
-        let default_dir = std::env::var("LOCALAPPDATA")
-            .map(|p| PathBuf::from(p).join("Programs").join("FrameLink"))
-            .unwrap_or_else(|_| PathBuf::from("FrameLink"));
+    thread::spawn(move || {
+        for stream in listener.incoming().flatten() {
+            let rt_c = rt.clone();
+            thread::spawn(move || {
+                let mut s = stream;
+                let _ = s.set_read_timeout(Some(Duration::from_secs(10)));
+                let _ = s.set_write_timeout(Some(Duration::from_secs(10)));
+                let Some(req) = read_http_request(&mut s) else {
+                    return;
+                };
+                if req.method == "OPTIONS" {
+                    write_http_response(&mut s, 204, "text/plain", b"", "no-store");
+                    return;
+                }
+                if req.method == "GET" && serve_static_asset(&mut s, &req.path) {
+                    return;
+                }
 
-        Self {
-            phase: InstallerPhase::InstallOptions,
-            install_dir: default_dir.to_string_lossy().to_string(),
-            desktop_shortcut: true,
-            start_menu_shortcut: true,
-            register_uninstall: true,
-            install_error: None,
-            installed_exe_path: None,
-            configured_server: None,
-            ubuntu_state: Arc::new(Mutex::new(UbuntuSetupState::default())),
-        }
-    }
-
-    fn perform_install(&mut self) -> Result<PathBuf, String> {
-        let dir = PathBuf::from(self.install_dir.trim());
-        if dir.as_os_str().is_empty() {
-            return Err("Install directory cannot be empty".into());
-        }
-        std::fs::create_dir_all(&dir).map_err(|e| format!("Failed to create folder: {}", e))?;
-        let exe_path = dir.join("FrameLink.exe");
-        std::fs::write(&exe_path, EMBEDDED_APP_EXE)
-            .map_err(|e| format!("Failed to write FrameLink.exe (close it if running): {}", e))?;
-
-        let uninst_path = dir.join("Uninstall.bat");
-        let dir_str = dir.to_string_lossy().to_string();
-        let uninst_bat = format!(
-            "@echo off\r\n\
-             echo Uninstalling FrameLink...\r\n\
-             taskkill /F /IM FrameLink.exe >nul 2>&1\r\n\
-             del /q \"%USERPROFILE%\\Desktop\\FrameLink.lnk\" >nul 2>&1\r\n\
-             del /q \"%APPDATA%\\Microsoft\\Windows\\Start Menu\\Programs\\FrameLink.lnk\" >nul 2>&1\r\n\
-             reg delete \"HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\FrameLink\" /f >nul 2>&1\r\n\
-             start \"\" /b cmd /c \"timeout /t 2 /nobreak >nul & rmdir /s /q \\\"{dir_str}\\\"\"\r\n"
-        );
-        let _ = std::fs::write(&uninst_path, uninst_bat);
-
-        #[cfg(windows)]
-        {
-            use std::os::windows::process::CommandExt;
-            const CREATE_NO_WINDOW: u32 = 0x08000000;
-
-            let exe_ps = exe_path.to_string_lossy().replace('\'', "''");
-            let dir_ps = dir.to_string_lossy().replace('\'', "''");
-            let uninst_ps = uninst_path.to_string_lossy().replace('\'', "''");
-            let mut ps = String::from("$ws = New-Object -ComObject WScript.Shell;\n");
-            if self.desktop_shortcut {
-                ps.push_str(&format!(
-                    "$s = $ws.CreateShortcut(\"$env:USERPROFILE\\Desktop\\FrameLink.lnk\"); \
-                     $s.TargetPath = '{exe_ps}'; $s.WorkingDirectory = '{dir_ps}'; \
-                     $s.Description = 'FrameLink'; $s.Save();\n"
-                ));
-            }
-            if self.start_menu_shortcut {
-                ps.push_str(&format!(
-                    "$s2 = $ws.CreateShortcut(\"$env:APPDATA\\Microsoft\\Windows\\Start Menu\\Programs\\FrameLink.lnk\"); \
-                     $s2.TargetPath = '{exe_ps}'; $s2.WorkingDirectory = '{dir_ps}'; \
-                     $s2.Description = 'FrameLink'; $s2.Save();\n"
-                ));
-            }
-            if self.register_uninstall {
-                let sz_kb = (EMBEDDED_APP_EXE.len() / 1024).max(1);
-                ps.push_str(&format!(
-                    "$reg = 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\FrameLink'; \
-                     New-Item -Path $reg -Force | Out-Null; \
-                     Set-ItemProperty -Path $reg -Name DisplayName -Value 'FrameLink'; \
-                     Set-ItemProperty -Path $reg -Name Publisher -Value 'Flaxa Studios'; \
-                     Set-ItemProperty -Path $reg -Name DisplayVersion -Value '{APP_VERSION}'; \
-                     Set-ItemProperty -Path $reg -Name DisplayIcon -Value '{exe_ps}'; \
-                     Set-ItemProperty -Path $reg -Name InstallLocation -Value '{dir_ps}'; \
-                     Set-ItemProperty -Path $reg -Name UninstallString -Value 'cmd /c \"{uninst_ps}\"'; \
-                     Set-ItemProperty -Path $reg -Name EstimatedSize -Value {sz_kb} -Type DWord;\n"
-                ));
-            }
-            let _ = std::process::Command::new("powershell")
-                .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", &ps])
-                .creation_flags(CREATE_NO_WINDOW)
-                .status();
-        }
-
-        Ok(exe_path)
-    }
-
-    fn write_initial_server_config(&self, server_addr: &str) {
-        if let Some(ref exe) = self.installed_exe_path {
-            if let Some(dir) = exe.parent() {
-                let ini = dir.join("framelink_client.ini");
-                let _ = std::fs::write(ini, format!("server={}\n", server_addr.trim()));
-            }
-        }
-    }
-}
-
-impl eframe::App for FrameLinkInstallerApp {
-    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        egui::TopBottomPanel::top("setup_header").show(ctx, |ui| {
-            ui.add_space(6.0);
-            ui.horizontal(|ui| {
-                ui.label(
-                    RichText::new("FrameLink")
-                        .size(22.0)
-                        .strong()
-                        .color(Color32::from_rgb(56, 189, 248)),
-                );
-                ui.label(
-                    RichText::new(format!("v{}", APP_VERSION))
-                        .size(13.0)
-                        .color(Color32::from_rgb(148, 163, 184)),
-                );
-            });
-            ui.add_space(4.0);
-        });
-
-        egui::CentralPanel::default().show(ctx, |ui| {
-            ui.add_space(6.0);
-            match self.phase {
-                InstallerPhase::InstallOptions => {
-                    ui.heading("Install FrameLink on Windows");
-                    ui.label(
-                        RichText::new(
-                            "Lightweight dual-PC streaming & capture studio with click-through game chat HUD and GitHub auto-updates.",
-                        )
-                        .color(Color32::from_rgb(148, 163, 184)),
-                    );
-                    ui.add_space(12.0);
-                    ui.strong("Installation Folder:");
-                    ui.horizontal(|ui| {
-                        ui.add(
-                            egui::TextEdit::singleline(&mut self.install_dir).desired_width(430.0),
+                let body: Value = serde_json::from_slice(&req.body).unwrap_or(Value::Null);
+                match (req.method.as_str(), req.path.as_str()) {
+                    ("GET", "/local/setup/info") => {
+                        write_json(
+                            &mut s,
+                            200,
+                            &json!({ "default_dir": rt_c.default_dir, "version": APP_VERSION }),
                         );
-                        if ui.button("Browse...").clicked() {
-                            if let Some(folder) = rfd::FileDialog::new().pick_folder() {
-                                self.install_dir = folder.to_string_lossy().to_string();
-                            }
-                        }
-                    });
-                    ui.add_space(10.0);
-                    ui.checkbox(&mut self.desktop_shortcut, "Create Desktop Shortcut");
-                    ui.checkbox(&mut self.start_menu_shortcut, "Create Start Menu Shortcut");
-                    ui.checkbox(
-                        &mut self.register_uninstall,
-                        "Register in Windows Apps & Features (Uninstall support)",
-                    );
-                    if let Some(ref err) = self.install_error {
-                        ui.add_space(8.0);
-                        ui.colored_label(Color32::from_rgb(248, 113, 113), err);
                     }
-                    ui.add_space(18.0);
-                    if ui
-                        .add_sized(
-                            [220.0, 38.0],
-                            egui::Button::new(
-                                RichText::new("Install FrameLink ->")
-                                    .strong()
-                                    .color(Color32::from_rgb(56, 189, 248)),
-                            ),
-                        )
-                        .clicked()
-                    {
-                        match self.perform_install() {
+                    ("GET", "/local/state") => {
+                        let ubu = rt_c.ubuntu.lock().unwrap().to_json();
+                        write_json(
+                            &mut s,
+                            200,
+                            &json!({
+                                "app_version": APP_VERSION,
+                                "server_addr": "",
+                                "first_run": false,
+                                "hud": { "visible": false, "locked": false, "opacity": 0.72, "font_size": 14, "show_stats": true },
+                                "ubuntu_setup": ubu,
+                            }),
+                        );
+                    }
+                    ("POST", "/local/setup/pick-folder") => {
+                        let dir = rfd::FileDialog::new()
+                            .pick_folder()
+                            .map(|p| p.to_string_lossy().to_string());
+                        write_json(&mut s, 200, &json!({ "dir": dir }));
+                    }
+                    ("POST", "/local/setup/install") => {
+                        let dir = body["install_dir"].as_str().unwrap_or(&rt_c.default_dir);
+                        let desk = body["desktop_shortcut"].as_bool().unwrap_or(true);
+                        let start = body["start_menu_shortcut"].as_bool().unwrap_or(true);
+                        let uninst = body["register_uninstall"].as_bool().unwrap_or(true);
+                        match perform_install(dir, desk, start, uninst) {
                             Ok(p) => {
-                                self.installed_exe_path = Some(p);
-                                self.install_error = None;
-                                self.phase = InstallerPhase::UbuntuWizard;
+                                let p_str = p.to_string_lossy().to_string();
+                                *rt_c.installed_exe.lock().unwrap() = Some(p);
+                                write_json(&mut s, 200, &json!({ "ok": true, "exe_path": p_str }));
                             }
-                            Err(e) => self.install_error = Some(e),
-                        }
-                    }
-                }
-                InstallerPhase::UbuntuWizard => {
-                    if let Some(addr) = render_ubuntu_wizard_ui(ui, ctx, &self.ubuntu_state) {
-                        self.write_initial_server_config(&addr);
-                        self.configured_server = Some(addr);
-                        self.phase = InstallerPhase::Complete;
-                    }
-                    ui.separator();
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui.button("Skip Ubuntu Setup for Now ->").clicked() {
-                            self.phase = InstallerPhase::Complete;
-                        }
-                    });
-                }
-                InstallerPhase::Complete => {
-                    ui.colored_label(
-                        Color32::from_rgb(74, 222, 128),
-                        RichText::new("FrameLink Installed Successfully!").heading(),
-                    );
-                    ui.add_space(8.0);
-                    if let Some(ref p) = self.installed_exe_path {
-                        ui.label(format!("Installed to: {}", p.display()));
-                    }
-                    if let Some(ref srv) = self.configured_server {
-                        ui.label(format!("Ubuntu Server Ready: {}", srv));
-                    } else {
-                        ui.label("You can run File -> Setup Ubuntu Server anytime inside FrameLink.");
-                    }
-                    ui.add_space(16.0);
-                    ui.horizontal(|ui| {
-                        if ui
-                            .add_sized(
-                                [200.0, 38.0],
-                                egui::Button::new(
-                                    RichText::new("Launch FrameLink Now")
-                                        .strong()
-                                        .color(Color32::from_rgb(74, 222, 128)),
-                                ),
-                            )
-                            .clicked()
-                        {
-                            if let Some(ref p) = self.installed_exe_path {
-                                let _ = std::process::Command::new(p).spawn();
+                            Err(e) => {
+                                write_json(&mut s, 400, &json!({ "error": e }));
                             }
-                            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                         }
-                        if ui.button("Close").clicked() {
-                            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                    }
+                    ("POST", "/local/setup/save-server") => {
+                        let addr = body["server_addr"].as_str().unwrap_or("").trim();
+                        if let Some(ref exe) = *rt_c.installed_exe.lock().unwrap() {
+                            if let Some(dir) = exe.parent() {
+                                let ini = dir.join("framelink_client.ini");
+                                let _ = std::fs::write(ini, format!("server={}\n", addr));
+                            }
                         }
-                    });
+                        write_json(&mut s, 200, &json!({ "ok": true }));
+                    }
+                    ("POST", "/local/setup/launch") => {
+                        if let Some(ref exe) = *rt_c.installed_exe.lock().unwrap() {
+                            let _ = std::process::Command::new(exe).spawn();
+                        }
+                        let _ = rt_c.proxy.send_event(SetupEvent::Close);
+                        write_json(&mut s, 200, &json!({ "ok": true }));
+                    }
+                    ("POST", "/local/setup/close") => {
+                        let _ = rt_c.proxy.send_event(SetupEvent::Close);
+                        write_json(&mut s, 200, &json!({ "ok": true }));
+                    }
+                    ("POST", "/local/ubuntu/reset") => {
+                        *rt_c.ubuntu.lock().unwrap() = UbuntuSetupState::default();
+                        write_json(&mut s, 200, &json!({ "ok": true }));
+                    }
+                    ("POST", "/local/ubuntu/test") => {
+                        let addr = body["addr"].as_str().unwrap_or("").to_string();
+                        spawn_test_existing_server(rt_c.ubuntu.clone(), addr);
+                        write_json(&mut s, 200, &json!({ "ok": true }));
+                    }
+                    ("POST", "/local/ubuntu/scan") => {
+                        let host = body["host"].as_str().unwrap_or("").to_string();
+                        let port = body["port"].as_str().unwrap_or("22").to_string();
+                        let user = body["user"].as_str().unwrap_or("ubuntu").to_string();
+                        let pass = body["pass"].as_str().unwrap_or("").to_string();
+                        let srv_port = body["server_port"].as_str().unwrap_or("8090").to_string();
+                        spawn_ssh_scan_devices(rt_c.ubuntu.clone(), host, port, user, pass, srv_port);
+                        write_json(&mut s, 200, &json!({ "ok": true }));
+                    }
+                    ("POST", "/local/ubuntu/install") => {
+                        let host = body["host"].as_str().unwrap_or("").to_string();
+                        let port = body["port"].as_str().unwrap_or("22").to_string();
+                        let user = body["user"].as_str().unwrap_or("ubuntu").to_string();
+                        let pass = body["pass"].as_str().unwrap_or("").to_string();
+                        let srv_port = body["server_port"].as_str().unwrap_or("8090").to_string();
+                        let video = body["video"].as_str().unwrap_or("/dev/video0").to_string();
+                        let audio = body["audio"].as_str().unwrap_or("").to_string();
+                        spawn_ssh_install_server(
+                            rt_c.ubuntu.clone(),
+                            host,
+                            port,
+                            user,
+                            pass,
+                            srv_port,
+                            video,
+                            audio,
+                        );
+                        write_json(&mut s, 200, &json!({ "ok": true }));
+                    }
+                    _ => write_json(&mut s, 404, &json!({ "error": "Not found" })),
                 }
-            }
-        });
-    }
+            });
+        }
+    });
+
+    port
 }
 
 fn run_silent_in_place_update(target_dir: &str) {
     let dir = PathBuf::from(target_dir);
     let exe_path = dir.join("FrameLink.exe");
     let _ = std::fs::create_dir_all(&dir);
-    // Wait up to 8 seconds for the previous FrameLink.exe process to exit and release file lock
     for _ in 0..32 {
         if std::fs::write(&exe_path, EMBEDDED_APP_EXE).is_ok() {
             break;
         }
-        std::thread::sleep(std::time::Duration::from_millis(250));
+        thread::sleep(Duration::from_millis(250));
     }
     #[cfg(windows)]
     {
@@ -305,31 +281,64 @@ fn run_silent_in_place_update(target_dir: &str) {
     let _ = std::process::Command::new(&exe_path).spawn();
 }
 
-fn main() -> eframe::Result<()> {
+fn main() {
     let args: Vec<String> = std::env::args().collect();
     if let Some(pos) = args.iter().position(|a| a == "--update") {
         if let Some(dir) = args.get(pos + 1) {
             run_silent_in_place_update(dir);
-            return Ok(());
+            return;
         }
     }
 
-    let icon = eframe::icon_data::from_png_bytes(include_bytes!("../../assets/app.png")).ok();
-    let mut viewport = egui::ViewportBuilder::default()
-        .with_inner_size([640.0, 500.0])
-        .with_min_inner_size([560.0, 440.0])
-        .with_title("FrameLink Setup");
-    if let Some(ic_data) = icon {
-        viewport = viewport.with_icon(Arc::new(ic_data));
+    wv2_loader::init();
+
+    let default_dir = std::env::var("LOCALAPPDATA")
+        .map(|p| PathBuf::from(p).join("Programs").join("FrameLink"))
+        .unwrap_or_else(|_| PathBuf::from("FrameLink"))
+        .to_string_lossy()
+        .to_string();
+
+    let event_loop = EventLoopBuilder::<SetupEvent>::with_user_event().build();
+    let proxy = event_loop.create_proxy();
+
+    let rt = Arc::new(InstallerRuntime {
+        default_dir,
+        installed_exe: Mutex::new(None),
+        ubuntu: Arc::new(Mutex::new(UbuntuSetupState::default())),
+        proxy,
+    });
+
+    let port = start_setup_ipc_server(rt);
+    let mut web_ctx = WebContext::new(Some(webview_data_dir("SetupWebView2")));
+
+    let mut wb = WindowBuilder::new()
+        .with_title("FrameLink Setup")
+        .with_inner_size(LogicalSize::new(720.0, 580.0))
+        .with_min_inner_size(LogicalSize::new(620.0, 500.0));
+    if let Some(icon) = decode_window_icon() {
+        wb = wb.with_window_icon(Some(icon));
     }
-    let opts = eframe::NativeOptions {
-        viewport,
-        multisampling: 0,
-        ..Default::default()
-    };
-    eframe::run_native(
-        "FrameLink Setup",
-        opts,
-        Box::new(|cc| Ok(Box::new(FrameLinkInstallerApp::new(cc)))),
-    )
+    let win = wb.build(&event_loop).expect("Failed to create setup window");
+
+    let url = format!("http://127.0.0.1:{}/?mode=setup&desktop=1", port);
+    let wvb = WebViewBuilder::new_with_web_context(&mut web_ctx)
+        .with_background_color((7, 9, 14, 255))
+        .with_url(&url);
+    #[cfg(windows)]
+    let wvb = wvb.with_additional_browser_args(low_ram_webview_args());
+    let _wv = wvb.build(&win).expect("Failed to initialize setup WebView2");
+
+    event_loop.run(move |event, _, control_flow| {
+        *control_flow = ControlFlow::Wait;
+        match event {
+            Event::WindowEvent {
+                event: WindowEvent::CloseRequested,
+                ..
+            }
+            | Event::UserEvent(SetupEvent::Close) => {
+                *control_flow = ControlFlow::Exit;
+            }
+            _ => {}
+        }
+    });
 }

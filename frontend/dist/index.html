@@ -4,8 +4,13 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>FrameLink</title>
-    <script type="module" crossorigin src="/assets/index-vkUZu1gg.js"></script>
-    <link rel="stylesheet" crossorigin href="/assets/index-CsUr0QTj.css">
+    <script>
+      if (location.search.indexOf('mode=hud') !== -1) {
+        document.documentElement.classList.add('hud-transparent');
+      }
+    </script>
+    <script type="module" crossorigin src="/assets/app.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/app.css">
   </head>
   <body class="bg-[#090b10] text-slate-100 antialiased selection:bg-sky-500/30">
     <div id="root"></div>

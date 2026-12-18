@@ -1,12 +1,45 @@
 import type { AssetItem, DevicesInfo, RecordingItem, StudioConfig, StudioStatus } from "./types";
 
+let remoteBase = "";
+
+export function isDesktopApp(): boolean {
+  const w = window as unknown as { __FRAMELINK_DESKTOP__?: boolean };
+  return Boolean(w.__FRAMELINK_DESKTOP__) || new URLSearchParams(window.location.search).has("desktop");
+}
+
+export function setServerBase(addr: string): void {
+  const t = addr.trim().replace(/\/+$/, "");
+  if (!t) {
+    remoteBase = "";
+    return;
+  }
+  remoteBase = t.startsWith("http://") || t.startsWith("https://") ? t : `http://${t}`;
+}
+
+export function getServerBase(): string {
+  return remoteBase;
+}
+
+export function serverUrl(path: string): string {
+  return `${remoteBase}${path}`;
+}
+
+export function wsTelemetryUrl(): string {
+  if (remoteBase) {
+    const ws = remoteBase.replace(/^http:\/\//, "ws://").replace(/^https:\/\//, "wss://");
+    return `${ws}/ws/telemetry`;
+  }
+  const proto = window.location.protocol === "https:" ? "wss" : "ws";
+  return `${proto}://${window.location.host}/ws/telemetry`;
+}
+
 async function req<T>(url: string, init?: RequestInit): Promise<T> {
   const resp = await fetch(url, init);
   if (!resp.ok) {
     let msg = `HTTP ${resp.status}`;
     try {
       const data = await resp.json();
-      msg = data.detail || JSON.stringify(data);
+      msg = data.detail || data.error || JSON.stringify(data);
     } catch {
       msg = (await resp.text()) || msg;
     }
@@ -18,56 +51,56 @@ async function req<T>(url: string, init?: RequestInit): Promise<T> {
 const jsonHeaders = { "Content-Type": "application/json" };
 
 export const api = {
-  getConfig: () => req<StudioConfig>("/api/config"),
+  getConfig: () => req<StudioConfig>(serverUrl("/api/config")),
   putConfig: (patch: Record<string, unknown>) =>
-    req<StudioConfig>("/api/config", { method: "PUT", headers: jsonHeaders, body: JSON.stringify(patch) }),
-  getStatus: () => req<StudioStatus>("/api/status"),
-  getDevices: () => req<DevicesInfo>("/api/devices"),
-  getRecordings: () => req<RecordingItem[]>("/api/recordings"),
-  getAssets: () => req<AssetItem[]>("/api/assets"),
+    req<StudioConfig>(serverUrl("/api/config"), { method: "PUT", headers: jsonHeaders, body: JSON.stringify(patch) }),
+  getStatus: () => req<StudioStatus>(serverUrl("/api/status")),
+  getDevices: () => req<DevicesInfo>(serverUrl("/api/devices")),
+  getRecordings: () => req<RecordingItem[]>(serverUrl("/api/recordings")),
+  getAssets: () => req<AssetItem[]>(serverUrl("/api/assets")),
 
-  refreshCapture: () => req<{ status: string; config: StudioConfig }>("/api/capture/refresh", { method: "POST" }),
-  startCapture: () => req("/api/capture/start", { method: "POST" }),
-  stopCapture: () => req("/api/capture/stop", { method: "POST" }),
+  refreshCapture: () => req<{ status: string; config: StudioConfig }>(serverUrl("/api/capture/refresh"), { method: "POST" }),
+  startCapture: () => req(serverUrl("/api/capture/start"), { method: "POST" }),
+  stopCapture: () => req(serverUrl("/api/capture/stop"), { method: "POST" }),
 
   startRecording: (params?: { mode?: string; scene_id?: string; orientation?: string }) => {
     const q = new URLSearchParams();
     if (params?.mode) q.set("mode", params.mode);
     if (params?.scene_id) q.set("scene_id", params.scene_id);
     if (params?.orientation) q.set("orientation", params.orientation);
-    return req(`/api/recording/start?${q.toString()}`, { method: "POST" });
+    return req(serverUrl(`/api/recording/start?${q.toString()}`), { method: "POST" });
   },
-  pauseRecording: () => req("/api/recording/pause", { method: "POST" }),
-  resumeRecording: () => req("/api/recording/resume", { method: "POST" }),
-  stopRecording: () => req("/api/recording/stop", { method: "POST" }),
-  deleteRecording: (fn: string) => req(`/api/recordings/${encodeURIComponent(fn)}`, { method: "DELETE" }),
-  probeRecording: (fn: string) => req<Record<string, unknown>>(`/api/recordings/${encodeURIComponent(fn)}/probe`),
+  pauseRecording: () => req(serverUrl("/api/recording/pause"), { method: "POST" }),
+  resumeRecording: () => req(serverUrl("/api/recording/resume"), { method: "POST" }),
+  stopRecording: () => req(serverUrl("/api/recording/stop"), { method: "POST" }),
+  deleteRecording: (fn: string) => req(serverUrl(`/api/recordings/${encodeURIComponent(fn)}`), { method: "DELETE" }),
+  probeRecording: (fn: string) => req<Record<string, unknown>>(serverUrl(`/api/recordings/${encodeURIComponent(fn)}/probe`)),
   compressRecording: (fn: string, body: { crf: number; preset: string; container: string }) =>
-    req(`/api/recordings/${encodeURIComponent(fn)}/compress`, {
+    req(serverUrl(`/api/recordings/${encodeURIComponent(fn)}/compress`), {
       method: "POST",
       headers: jsonHeaders,
       body: JSON.stringify(body),
     }),
-  cancelCompression: () => req("/api/recordings/compress/cancel", { method: "POST" }),
+  cancelCompression: () => req(serverUrl("/api/recordings/compress/cancel"), { method: "POST" }),
 
   startStream: (target: "landscape" | "portrait", sceneId?: string) => {
     const q = sceneId ? `?scene_id=${encodeURIComponent(sceneId)}` : "";
-    return req(`/api/stream/${target}/start${q}`, { method: "POST" });
+    return req(serverUrl(`/api/stream/${target}/start${q}`), { method: "POST" });
   },
-  stopStream: (target: "landscape" | "portrait") => req(`/api/stream/${target}/stop`, { method: "POST" }),
+  stopStream: (target: "landscape" | "portrait") => req(serverUrl(`/api/stream/${target}/stop`), { method: "POST" }),
 
   putStreamTools: (patch: Record<string, unknown>) =>
-    req("/api/stream-tools", { method: "PUT", headers: jsonHeaders, body: JSON.stringify(patch) }),
+    req(serverUrl("/api/stream-tools"), { method: "PUT", headers: jsonHeaders, body: JSON.stringify(patch) }),
   addMarker: (label: string) =>
-    req("/api/stream-tools/marker", { method: "POST", headers: jsonHeaders, body: JSON.stringify({ label }) }),
-  clearMarkers: () => req("/api/stream-tools/markers", { method: "DELETE" }),
+    req(serverUrl("/api/stream-tools/marker"), { method: "POST", headers: jsonHeaders, body: JSON.stringify({ label }) }),
+  clearMarkers: () => req(serverUrl("/api/stream-tools/markers"), { method: "DELETE" }),
 
   connectChat: (platform: string, target: string) =>
-    req("/api/chat/connect", { method: "POST", headers: jsonHeaders, body: JSON.stringify({ platform, target }) }),
-  disconnectChat: () => req("/api/chat/disconnect", { method: "POST" }),
-  clearChat: () => req("/api/chat/clear", { method: "POST" }),
+    req(serverUrl("/api/chat/connect"), { method: "POST", headers: jsonHeaders, body: JSON.stringify({ platform, target }) }),
+  disconnectChat: () => req(serverUrl("/api/chat/disconnect"), { method: "POST" }),
+  clearChat: () => req(serverUrl("/api/chat/clear"), { method: "POST" }),
   testChat: () =>
-    req("/api/chat/test", {
+    req(serverUrl("/api/chat/test"), {
       method: "POST",
       headers: jsonHeaders,
       body: JSON.stringify({ author: "ViewerGG", message: "FrameLink stream looks ultra crisp!", badge: "MOD", color: "#38bdf8" }),
@@ -76,14 +109,147 @@ export const api = {
   uploadAsset: async (file: File): Promise<AssetItem> => {
     const fd = new FormData();
     fd.append("file", file);
-    return req<AssetItem>("/api/assets/upload", { method: "POST", body: fd });
+    return req<AssetItem>(serverUrl("/api/assets/upload"), { method: "POST", body: fd });
   },
   renderBrowser: (sourceId: string, payload: Record<string, unknown>) =>
-    req<{ rendered: string; url: string }>(`/api/browser-overlay/${encodeURIComponent(sourceId)}/render`, {
+    req<{ rendered: string; url: string }>(serverUrl(`/api/browser-overlay/${encodeURIComponent(sourceId)}/render`), {
       method: "POST",
       headers: jsonHeaders,
       body: JSON.stringify(payload),
     }),
+};
+
+// Local Rust Desktop Runtime IPC (available when running inside FrameLink.exe / FrameLinkSetup.exe)
+export interface LocalAudioState {
+  input_devices: string[];
+  output_devices: string[];
+  cfg: {
+    mic_enabled: boolean;
+    mic_device: string;
+    mic_gain: number;
+    mic_muted: boolean;
+    mic_noise_gate_db: number;
+    splitter_enabled: boolean;
+    loopback_device: string;
+    hdmi_target_device: string;
+    send_desktop_to_ubuntu: boolean;
+    splitter_gain: number;
+  };
+  mic_active: boolean;
+  mic_ws_connected: boolean;
+  mic_rms_db: number;
+  mic_error: string;
+  splitter_active: boolean;
+  desktop_ws_connected: boolean;
+  desktop_rms_db: number;
+  splitter_error: string;
+}
+
+export interface LocalUpdaterState {
+  version: string;
+  checking: boolean;
+  up_to_date: boolean;
+  downloading: boolean;
+  bytes_done: number;
+  total_bytes: number;
+  status_msg: string;
+  error: string | null;
+  available: {
+    version: string;
+    notes: string;
+    exe_size_bytes: number;
+  } | null;
+}
+
+export interface LocalUbuntuSetupState {
+  step: string;
+  busy: boolean;
+  status_line: string;
+  error: string | null;
+  logs: string[];
+  detected_lan_ip: string;
+  video_devices: Array<{ path: string; name: string }>;
+  audio_devices: Array<{ id: string; label: string }>;
+  selected_video: string;
+  selected_audio: string;
+  final_server_addr: string | null;
+}
+
+export interface LocalHotkeyAction {
+  id: string;
+  label: string;
+  combo: string;
+  raw: string;
+}
+
+export interface LocalState {
+  app_version: string;
+  server_addr: string;
+  first_run: boolean;
+  hud: {
+    visible: boolean;
+    locked: boolean;
+    opacity: number;
+    font_size: number;
+    show_stats: boolean;
+  };
+  audio: LocalAudioState;
+  updater: LocalUpdaterState;
+  ubuntu_setup: LocalUbuntuSetupState;
+  hotkeys: {
+    actions: LocalHotkeyAction[];
+    scenes: Record<string, { combo: string; raw: string }>;
+    sources: Record<string, { combo: string; raw: string }>;
+  };
+  last_toast?: { seq: number; msg: string } | null;
+}
+
+export const localApi = {
+  getState: () => req<LocalState>("/local/state"),
+  setServer: (server_addr: string) =>
+    req("/local/server", { method: "POST", headers: jsonHeaders, body: JSON.stringify({ server_addr }) }),
+  setAudio: (patch: Record<string, unknown>) =>
+    req("/local/audio/config", { method: "POST", headers: jsonHeaders, body: JSON.stringify(patch) }),
+  refreshAudio: () => req("/local/audio/refresh", { method: "POST" }),
+  setHud: (patch: Record<string, unknown>) =>
+    req("/local/hud/config", { method: "POST", headers: jsonHeaders, body: JSON.stringify(patch) }),
+  hudDrag: () => req("/local/hud/drag", { method: "POST" }),
+  hudResize: () => req("/local/hud/resize", { method: "POST" }),
+  checkUpdate: () => req("/local/update/check", { method: "POST" }),
+  applyUpdate: () => req("/local/update/apply", { method: "POST" }),
+  saveHotkey: (body: { kind: "action" | "scene" | "source"; id: string; raw: string }) =>
+    req("/local/hotkeys/set", { method: "POST", headers: jsonHeaders, body: JSON.stringify(body) }),
+  resetHotkeys: () => req("/local/hotkeys/reset", { method: "POST" }),
+  pauseHotkeys: (paused: boolean) =>
+    req("/local/hotkeys/pause", { method: "POST", headers: jsonHeaders, body: JSON.stringify({ paused }) }),
+  ubuntuReset: () => req("/local/ubuntu/reset", { method: "POST" }),
+  ubuntuTest: (addr: string) =>
+    req("/local/ubuntu/test", { method: "POST", headers: jsonHeaders, body: JSON.stringify({ addr }) }),
+  ubuntuScan: (body: { host: string; port: string; user: string; pass: string; server_port: string }) =>
+    req("/local/ubuntu/scan", { method: "POST", headers: jsonHeaders, body: JSON.stringify(body) }),
+  ubuntuInstall: (body: {
+    host: string;
+    port: string;
+    user: string;
+    pass: string;
+    server_port: string;
+    video: string;
+    audio: string;
+  }) => req("/local/ubuntu/install", { method: "POST", headers: jsonHeaders, body: JSON.stringify(body) }),
+
+  // FrameLinkSetup.exe endpoints
+  setupInfo: () => req<{ default_dir: string; version: string }>("/local/setup/info"),
+  setupPickFolder: () => req<{ dir: string | null }>("/local/setup/pick-folder", { method: "POST" }),
+  setupInstall: (body: {
+    install_dir: string;
+    desktop_shortcut: boolean;
+    start_menu_shortcut: boolean;
+    register_uninstall: boolean;
+  }) => req<{ ok: boolean; exe_path: string }>("/local/setup/install", { method: "POST", headers: jsonHeaders, body: JSON.stringify(body) }),
+  setupSaveServer: (server_addr: string) =>
+    req("/local/setup/save-server", { method: "POST", headers: jsonHeaders, body: JSON.stringify({ server_addr }) }),
+  setupLaunch: () => req("/local/setup/launch", { method: "POST" }),
+  setupClose: () => req("/local/setup/close", { method: "POST" }),
 };
 
 export function fmtDuration(sec: number): string {

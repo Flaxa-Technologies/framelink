@@ -11,6 +11,7 @@ import {
   ZoomIn,
   ZoomOut,
 } from "lucide-react";
+import { serverUrl } from "../api";
 import type { Scene, SceneSource, StreamToolsStatus } from "../types";
 
 interface Props {
@@ -198,7 +199,7 @@ export const CanvasStage: React.FC<Props> = ({
                 {src.type === "hdmi" ? (
                   captureRunning && previewEnabled ? (
                     <img
-                      src={`/api/preview/mjpeg?fps=${previewFps}`}
+                      src={serverUrl(`/api/preview/mjpeg?fps=${previewFps}`)}
                       alt="Live HDMI"
                       draggable={false}
                       className="w-full h-full object-cover pointer-events-none"
@@ -211,7 +212,7 @@ export const CanvasStage: React.FC<Props> = ({
                 ) : src.type === "image" || src.type === "background" || src.type === "browser" ? (
                   src.asset_path ? (
                     <img
-                      src={`/media/${src.asset_path}`}
+                      src={serverUrl(`/media/${src.asset_path}`)}
                       alt={src.name}
                       draggable={false}
                       className="w-full h-full object-fill pointer-events-none"

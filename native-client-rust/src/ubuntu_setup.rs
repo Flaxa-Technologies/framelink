@@ -2,13 +2,15 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
 
-#[derive(Clone, Debug)]
+use serde::Serialize;
+
+#[derive(Clone, Debug, Serialize)]
 pub struct RemoteVideoDevice {
     pub path: String,
     pub name: String,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize)]
 pub struct RemoteAudioDevice {
     pub id: String,
     pub label: String,
@@ -22,6 +24,19 @@ pub enum SetupWizardStep {
     PickCaptureCard,
     Installing,
     Done,
+}
+
+impl SetupWizardStep {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::AskExisting => "ask",
+            Self::ExistingServer => "existing",
+            Self::SshCredentials => "ssh",
+            Self::PickCaptureCard => "pick",
+            Self::Installing => "installing",
+            Self::Done => "done",
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -69,6 +84,24 @@ impl Default for UbuntuSetupState {
     }
 }
 
+impl UbuntuSetupState {
+    pub fn to_json(&self) -> serde_json::Value {
+        serde_json::json!({
+            "step": self.step.as_str(),
+            "busy": self.busy,
+            "status_line": self.status_line,
+            "error": self.error,
+            "logs": self.logs,
+            "detected_lan_ip": self.detected_lan_ip,
+            "video_devices": self.video_devices,
+            "audio_devices": self.audio_devices,
+            "selected_video": self.selected_video,
+            "selected_audio": self.selected_audio,
+            "final_server_addr": self.final_server_addr,
+        })
+    }
+}
+
 fn sh_single_quote(s: &str) -> String {
     format!("'{}'", s.replace('\'', "'\"'\"'"))
 }
@@ -93,21 +126,21 @@ fn run_ssh_cmd(host: &str, port: &str, user: &str, pass: &str, cmd: &str) -> Res
     Ok(String::from_utf8_lossy(&out).to_string())
 }
 
-pub fn spawn_test_existing_server(state: Arc<Mutex<UbuntuSetupState>>, ctx: egui::Context) {
-    let raw_addr = {
+pub fn spawn_test_existing_server(state: Arc<Mutex<UbuntuSetupState>>, raw_addr: String) {
+    {
         let mut g = state.lock().unwrap();
         if g.busy {
             return;
         }
+        g.existing_addr = raw_addr.clone();
         g.busy = true;
         g.error = None;
         g.status_line = "Testing connection to FrameLink server...".into();
-        g.existing_addr.trim().to_string()
-    };
-    ctx.request_repaint();
+    }
 
     thread::spawn(move || {
         let cleaned = raw_addr
+            .trim()
             .trim_start_matches("http://")
             .trim_start_matches("https://")
             .trim_end_matches('/')
@@ -134,25 +167,37 @@ pub fn spawn_test_existing_server(state: Arc<Mutex<UbuntuSetupState>>, ctx: egui
             Err(e) => {
                 let mut g = state.lock().unwrap();
                 g.busy = false;
-                g.error = Some(format!("Could not reach {} ({}). Check IP/port or run Ubuntu Auto-Setup.", url, e));
+                g.error = Some(format!(
+                    "Could not reach {} ({}). Check IP/port or run Ubuntu Auto-Setup.",
+                    url, e
+                ));
             }
         }
-        ctx.request_repaint();
     });
 }
 
-pub fn spawn_ssh_scan_devices(state: Arc<Mutex<UbuntuSetupState>>, ctx: egui::Context) {
-    let (host, port, user, pass) = {
+pub fn spawn_ssh_scan_devices(
+    state: Arc<Mutex<UbuntuSetupState>>,
+    host: String,
+    port: String,
+    user: String,
+    pass: String,
+    server_port: String,
+) {
+    {
         let mut g = state.lock().unwrap();
         if g.busy {
             return;
         }
+        g.ssh_host = host.clone();
+        g.ssh_port = if port.trim().is_empty() { "22".into() } else { port.clone() };
+        g.ssh_user = user.clone();
+        g.ssh_pass = pass.clone();
+        g.server_port = if server_port.trim().is_empty() { "8090".into() } else { server_port };
         g.busy = true;
         g.error = None;
         g.status_line = "Connecting via SSH & scanning capture devices...".into();
-        (g.ssh_host.clone(), g.ssh_port.clone(), g.ssh_user.clone(), g.ssh_pass.clone())
-    };
-    ctx.request_repaint();
+    }
 
     thread::spawn(move || {
         let scan_script = r#"
@@ -223,10 +268,15 @@ fi
                         g.selected_video = first_v.path.clone();
                     }
                 }
-                if let Some(first_a) = g.audio_devices.iter().find(|a| {
-                    let l = a.label.to_lowercase();
-                    l.contains("hdmi") || l.contains("capture") || l.contains("usb")
-                }).or_else(|| g.audio_devices.first()) {
+                if let Some(first_a) = g
+                    .audio_devices
+                    .iter()
+                    .find(|a| {
+                        let l = a.label.to_lowercase();
+                        l.contains("hdmi") || l.contains("capture") || l.contains("usb")
+                    })
+                    .or_else(|| g.audio_devices.first())
+                {
                     if g.selected_audio.is_empty() || !g.audio_devices.iter().any(|d| d.id == g.selected_audio) {
                         g.selected_audio = first_a.id.clone();
                     }
@@ -245,46 +295,50 @@ fi
                 g.error = Some(e);
             }
         }
-        ctx.request_repaint();
     });
 }
 
-pub fn spawn_ssh_install_server(state: Arc<Mutex<UbuntuSetupState>>, ctx: egui::Context) {
-    let (host, port, user, pass, vdev, adev, srv_port) = {
+pub fn spawn_ssh_install_server(
+    state: Arc<Mutex<UbuntuSetupState>>,
+    host: String,
+    port: String,
+    user: String,
+    pass: String,
+    srv_port: String,
+    vdev: String,
+    adev: String,
+) {
+    {
         let mut g = state.lock().unwrap();
         if g.busy {
             return;
         }
+        g.ssh_host = host.clone();
+        g.ssh_port = port.clone();
+        g.ssh_user = user.clone();
+        g.ssh_pass = pass.clone();
+        g.server_port = srv_port.clone();
+        g.selected_video = vdev.clone();
+        g.selected_audio = adev.clone();
         g.busy = true;
         g.error = None;
         g.logs.clear();
         g.step = SetupWizardStep::Installing;
         g.status_line = "Installing FrameLink Server on Ubuntu PC...".into();
-        (
-            g.ssh_host.clone(),
-            g.ssh_port.clone(),
-            g.ssh_user.clone(),
-            g.ssh_pass.clone(),
-            g.selected_video.clone(),
-            g.selected_audio.clone(),
-            g.server_port.trim().to_string(),
-        )
-    };
-    ctx.request_repaint();
+    }
 
-    let push_log = |st: &Arc<Mutex<UbuntuSetupState>>, c: &egui::Context, msg: String| {
+    let push_log = |st: &Arc<Mutex<UbuntuSetupState>>, msg: String| {
         if let Ok(mut g) = st.lock() {
             g.status_line = msg.clone();
             g.logs.push(msg);
         }
-        c.request_repaint();
     };
 
     thread::spawn(move || {
         let p_q = sh_single_quote(&pass);
         let v_q = sh_single_quote(if vdev.is_empty() { "/dev/video0" } else { &vdev });
         let a_q = sh_single_quote(&adev);
-        let port_num: u16 = srv_port.parse().unwrap_or(8090);
+        let port_num: u16 = srv_port.trim().parse().unwrap_or(8090);
 
         let steps: Vec<(&str, String)> = vec![
             (
@@ -327,7 +381,7 @@ pub fn spawn_ssh_install_server(state: Arc<Mutex<UbuntuSetupState>>, ctx: egui::
 
         let mut detected_ip = host.trim().to_string();
         for (title, cmd) in steps {
-            push_log(&state, &ctx, title.to_string());
+            push_log(&state, title.to_string());
             match run_ssh_cmd(&host, &port, &user, &pass, &cmd) {
                 Ok(out) => {
                     for line in out.lines() {
@@ -346,13 +400,11 @@ pub fn spawn_ssh_install_server(state: Arc<Mutex<UbuntuSetupState>>, ctx: egui::
                             }
                         }
                     }
-                    ctx.request_repaint();
                 }
                 Err(e) => {
                     let mut g = state.lock().unwrap();
                     g.busy = false;
                     g.error = Some(format!("Failed at {}: {}", title, e));
-                    ctx.request_repaint();
                     return;
                 }
             }
@@ -367,244 +419,5 @@ pub fn spawn_ssh_install_server(state: Arc<Mutex<UbuntuSetupState>>, ctx: egui::
             g.step = SetupWizardStep::Done;
             g.status_line = format!("FrameLink Server is LIVE at {}!", final_addr);
         }
-        ctx.request_repaint();
     });
-}
-
-/// Reusable egui wizard panel embedded inside both FrameLinkSetup.exe and FrameLink.exe!
-pub fn render_ubuntu_wizard_ui(
-    ui: &mut egui::Ui,
-    ctx: &egui::Context,
-    st_arc: &Arc<Mutex<UbuntuSetupState>>,
-) -> Option<String> {
-    let mut snap = st_arc.lock().unwrap().clone();
-    let mut finished_addr: Option<String> = None;
-    let mut started_bg = false;
-
-    match snap.step {
-        SetupWizardStep::AskExisting => {
-            ui.heading("Connect or Set Up Your Ubuntu Server");
-            ui.add_space(4.0);
-            ui.label(
-                egui::RichText::new(
-                    "FrameLink runs its capture & streaming engine on a headless Ubuntu PC while you control everything smoothly from Windows.",
-                )
-                .color(egui::Color32::from_rgb(148, 163, 184)),
-            );
-            ui.add_space(12.0);
-            ui.strong("Do you already have FrameLink Server running on your Ubuntu PC?");
-            ui.add_space(10.0);
-
-            if ui
-                .add_sized(
-                    [ui.available_width(), 42.0],
-                    egui::Button::new("Yes — I already have FrameLink Server running (Enter IP)"),
-                )
-                .clicked()
-            {
-                snap.step = SetupWizardStep::ExistingServer;
-                snap.error = None;
-            }
-            ui.add_space(6.0);
-            if ui
-                .add_sized(
-                    [ui.available_width(), 42.0],
-                    egui::Button::new(
-                        egui::RichText::new("No — Auto-Setup My Ubuntu PC Now over SSH (Recommended)")
-                            .strong()
-                            .color(egui::Color32::from_rgb(56, 189, 248)),
-                    ),
-                )
-                .clicked()
-            {
-                snap.step = SetupWizardStep::SshCredentials;
-                snap.error = None;
-            }
-        }
-        SetupWizardStep::ExistingServer => {
-            ui.heading("Connect to Existing FrameLink Server");
-            ui.add_space(6.0);
-            ui.label("Enter your Ubuntu server's IP address and port (default port 8090):");
-            ui.horizontal(|ui| {
-                ui.add(
-                    egui::TextEdit::singleline(&mut snap.existing_addr)
-                        .desired_width(240.0)
-                        .hint_text("e.g. 192.168.1.50:8090"),
-                );
-                if ui.add_enabled(!snap.busy, egui::Button::new("Test & Save")).clicked() {
-                    *st_arc.lock().unwrap() = snap.clone();
-                    spawn_test_existing_server(st_arc.clone(), ctx.clone());
-                    started_bg = true;
-                }
-            });
-            if ui.button("<- Back").clicked() {
-                snap.step = SetupWizardStep::AskExisting;
-                snap.error = None;
-            }
-        }
-        SetupWizardStep::SshCredentials => {
-            ui.heading("Step 1: Connect to Ubuntu PC via SSH");
-            ui.label(
-                egui::RichText::new(
-                    "Plug your HDMI/USB capture card into your Ubuntu PC, then enter SSH credentials below to scan capture hardware & install FrameLink automatically.",
-                )
-                .small()
-                .color(egui::Color32::from_rgb(148, 163, 184)),
-            );
-            ui.add_space(8.0);
-            egui::Grid::new("ssh_creds_grid").num_columns(2).spacing([10.0, 8.0]).show(ui, |ui| {
-                ui.label("Ubuntu IP / Hostname:");
-                ui.add(egui::TextEdit::singleline(&mut snap.ssh_host).desired_width(240.0).hint_text("192.168.1.50"));
-                ui.end_row();
-                ui.label("SSH Port:");
-                ui.add(egui::TextEdit::singleline(&mut snap.ssh_port).desired_width(80.0));
-                ui.end_row();
-                ui.label("Ubuntu Username:");
-                ui.add(egui::TextEdit::singleline(&mut snap.ssh_user).desired_width(180.0));
-                ui.end_row();
-                ui.label("SSH / Sudo Password:");
-                ui.add(egui::TextEdit::singleline(&mut snap.ssh_pass).password(true).desired_width(240.0));
-                ui.end_row();
-                ui.label("FrameLink Server Port:");
-                ui.add(egui::TextEdit::singleline(&mut snap.server_port).desired_width(80.0));
-                ui.end_row();
-            });
-            ui.add_space(10.0);
-            ui.horizontal(|ui| {
-                if ui.button("<- Back").clicked() {
-                    snap.step = SetupWizardStep::AskExisting;
-                    snap.error = None;
-                }
-                let ready = !snap.busy && !snap.ssh_host.trim().is_empty() && !snap.ssh_user.trim().is_empty();
-                if ui.add_enabled(ready, egui::Button::new("Connect & Scan Capture Cards ->")).clicked() {
-                    *st_arc.lock().unwrap() = snap.clone();
-                    spawn_ssh_scan_devices(st_arc.clone(), ctx.clone());
-                    started_bg = true;
-                }
-            });
-        }
-        SetupWizardStep::PickCaptureCard => {
-            ui.heading("Step 2: Select Your Capture Card");
-            ui.label(
-                egui::RichText::new(
-                    "Connect your HDMI/USB capture card to the Ubuntu PC if you haven't yet, click Re-Scan, then select the Video & Audio devices to capture your gaming PC.",
-                )
-                .small()
-                .color(egui::Color32::from_rgb(148, 163, 184)),
-            );
-            ui.add_space(6.0);
-            ui.horizontal(|ui| {
-                ui.label(format!("Ubuntu LAN IP: {}", snap.detected_lan_ip));
-                if ui.add_enabled(!snap.busy, egui::Button::new("Re-Scan Devices")).clicked() {
-                    *st_arc.lock().unwrap() = snap.clone();
-                    spawn_ssh_scan_devices(st_arc.clone(), ctx.clone());
-                    started_bg = true;
-                }
-            });
-            ui.separator();
-            ui.strong("Available Video Capture Devices:");
-            if snap.video_devices.is_empty() {
-                ui.colored_label(
-                    egui::Color32::from_rgb(251, 191, 36),
-                    "No /dev/video* devices detected yet. Plug in your capture card and click Re-Scan Devices.",
-                );
-            } else {
-                for vd in &snap.video_devices {
-                    let sel = snap.selected_video == vd.path;
-                    if ui.selectable_label(sel, format!("{}  —  {}", vd.path, vd.name)).clicked() {
-                        snap.selected_video = vd.path.clone();
-                    }
-                }
-            }
-            ui.add_space(6.0);
-            ui.strong("Available Audio Capture Devices (ALSA):");
-            if snap.audio_devices.is_empty() {
-                ui.label(egui::RichText::new("No ALSA capture devices detected (video-only capture will still work).").small().color(egui::Color32::GRAY));
-            } else {
-                for ad in &snap.audio_devices {
-                    let sel = snap.selected_audio == ad.id;
-                    if ui.selectable_label(sel, format!("{}  —  {}", ad.id, ad.label)).clicked() {
-                        snap.selected_audio = ad.id.clone();
-                    }
-                }
-            }
-            ui.add_space(10.0);
-            ui.horizontal(|ui| {
-                if ui.button("<- Back").clicked() {
-                    snap.step = SetupWizardStep::SshCredentials;
-                }
-                if ui.add_enabled(!snap.busy, egui::Button::new("Install & Start FrameLink Server ->")).clicked() {
-                    *st_arc.lock().unwrap() = snap.clone();
-                    spawn_ssh_install_server(st_arc.clone(), ctx.clone());
-                    started_bg = true;
-                }
-            });
-        }
-        SetupWizardStep::Installing => {
-            ui.heading("Installing FrameLink Server on Ubuntu...");
-            ui.horizontal(|ui| {
-                ui.spinner();
-                ui.label(&snap.status_line);
-            });
-            ui.separator();
-            egui::ScrollArea::vertical()
-                .max_height(210.0)
-                .stick_to_bottom(true)
-                .show(ui, |ui| {
-                    for line in &snap.logs {
-                        ui.monospace(egui::RichText::new(line).size(11.0));
-                    }
-                });
-            if snap.error.is_some() && !snap.busy {
-                if ui.button("<- Back to Retry").clicked() {
-                    snap.step = SetupWizardStep::PickCaptureCard;
-                }
-            }
-        }
-        SetupWizardStep::Done => {
-            ui.colored_label(
-                egui::Color32::from_rgb(74, 222, 128),
-                egui::RichText::new("FrameLink Server Ready!").heading(),
-            );
-            if let Some(ref addr) = snap.final_server_addr {
-                ui.label(format!("Auto-configured Server Address: {}", addr));
-                ui.add_space(8.0);
-                if ui
-                    .add_sized([220.0, 34.0], egui::Button::new("Use This Server & Continue ->"))
-                    .clicked()
-                {
-                    finished_addr = Some(addr.clone());
-                }
-            }
-        }
-    }
-
-    if snap.busy && snap.step != SetupWizardStep::Installing {
-        ui.add_space(6.0);
-        ui.horizontal(|ui| {
-            ui.spinner();
-            ui.label(&snap.status_line);
-        });
-    }
-    if let Some(ref err) = snap.error {
-        ui.add_space(6.0);
-        ui.colored_label(egui::Color32::from_rgb(248, 113, 113), err);
-    }
-
-    // Write back user input edits (without overwriting busy/results changed by background thread)
-    if !started_bg {
-        let mut g = st_arc.lock().unwrap();
-        if !g.busy {
-            g.step = snap.step;
-            g.existing_addr = snap.existing_addr;
-            g.ssh_host = snap.ssh_host;
-            g.ssh_port = snap.ssh_port;
-            g.ssh_user = snap.ssh_user;
-            g.ssh_pass = snap.ssh_pass;
-            g.server_port = snap.server_port;
-            g.selected_video = snap.selected_video;
-            g.selected_audio = snap.selected_audio;
-        }
-    }
-    finished_addr
 }
