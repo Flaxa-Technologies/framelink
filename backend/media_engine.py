@@ -56,7 +56,7 @@ def _redact(text: str, secrets: list[str]) -> str:
     return res
 
 
-def probe_media_file(path: Path) -> dict[str, Any]:
+def probe_media_file(path: Path, count_frames: bool = False) -> dict[str, Any]:
     if not path.exists():
         return {"error": "file not found"}
     cmd = [
@@ -65,11 +65,12 @@ def probe_media_file(path: Path) -> dict[str, Any]:
         "error",
         "-show_format",
         "-show_streams",
-        "-count_frames",
         "-of",
         "json",
-        str(path),
     ]
+    if count_frames:
+        cmd.append("-count_frames")
+    cmd.append(str(path))
     try:
         import json
 
@@ -1336,7 +1337,7 @@ class MediaEngine:
         try:
             info = probe_media_file(p)
             codec = str((info.get("video") or {}).get("codec") or "")
-            dur = float(info.get("duration") or 0.0)
+            dur = float(info.get("duration_sec") or 0.0)
         except Exception:
             pass
         self._probe_cache[key] = (st.st_size, st.st_mtime_ns, codec, dur)
