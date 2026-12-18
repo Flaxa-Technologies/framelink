@@ -1,11 +1,15 @@
-import React, { useState } from "react";
-import { Globe, Upload, X } from "lucide-react";
-import { api } from "../api";
+import React, { useEffect, useState } from "react";
+import { Globe, Keyboard, Trash2, Upload, X } from "lucide-react";
+import { api, localApi, type LocalState } from "../api";
 import type { AssetItem, SceneSource } from "../types";
+import { keyEventToRaw } from "../utils/hotkeyCapture";
 
 interface Props {
   source: SceneSource;
   assets: AssetItem[];
+  desktop?: boolean;
+  hotkeys?: LocalState["hotkeys"];
+  onHotkeysUpdated?: (hk: LocalState["hotkeys"]) => void;
   onChange: (patch: Partial<SceneSource>) => void;
   onAssetsChanged: () => void;
   onToast: (msg: string) => void;
@@ -15,12 +19,56 @@ interface Props {
 export const InspectorDrawer: React.FC<Props> = ({
   source,
   assets,
+  desktop,
+  hotkeys,
+  onHotkeysUpdated,
   onChange,
   onAssetsChanged,
   onToast,
   onClose,
 }) => {
   const [busy, setBusy] = useState(false);
+  const [listeningKind, setListeningKind] = useState<"source" | "source_show" | "source_hide" | null>(null);
+
+  useEffect(() => {
+    setListeningKind(null);
+  }, [source.id]);
+
+  useEffect(() => {
+    if (!desktop) return;
+    localApi.pauseHotkeys(Boolean(listeningKind)).catch(() => {});
+    if (!listeningKind) return;
+    const onKey = (e: KeyboardEvent) => {
+      e.preventDefault();
+      e.stopPropagation();
+      if (e.key === "Escape") {
+        setListeningKind(null);
+        return;
+      }
+      const raw = keyEventToRaw(e);
+      if (!raw) return;
+      localApi
+        .saveHotkey({ kind: listeningKind, id: source.id, raw })
+        .then((res) => {
+          if (res?.hotkeys && onHotkeysUpdated) onHotkeysUpdated(res.hotkeys);
+          setListeningKind(null);
+          onToast(`Keybind saved for ${source.name}`);
+        })
+        .catch(() => setListeningKind(null));
+    };
+    window.addEventListener("keydown", onKey, true);
+    return () => {
+      window.removeEventListener("keydown", onKey, true);
+      localApi.pauseHotkeys(false).catch(() => {});
+    };
+  }, [desktop, listeningKind, source.id, source.name, onHotkeysUpdated, onToast]);
+
+  const clearBind = (kind: "source" | "source_show" | "source_hide") => {
+    localApi.saveHotkey({ kind, id: source.id, raw: "none" }).then((res) => {
+      if (res?.hotkeys && onHotkeysUpdated) onHotkeysUpdated(res.hotkeys);
+      onToast("Source keybind cleared");
+    });
+  };
 
   const handleUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -85,6 +133,56 @@ export const InspectorDrawer: React.FC<Props> = ({
             className="w-full bg-[#141a27] border border-[#253149] rounded px-2.5 py-1.5 text-slate-100"
           />
         </div>
+
+        {desktop && hotkeys && (
+          <div className="p-2.5 rounded-lg bg-[#121722] border border-[#232d42] space-y-2">
+            <div className="flex items-center justify-between text-[11px] font-semibold text-sky-300">
+              <span className="flex items-center gap-1.5">
+                <Keyboard className="w-3.5 h-3.5" /> Hide / Show Keybinds
+              </span>
+              <span className="text-[9px] font-normal text-slate-400">In-Game Global</span>
+            </div>
+            {(
+              [
+                ["source", "Toggle Hide / Show", hotkeys.sources?.[source.id]?.combo || ""],
+                ["source_show", "Show Only", hotkeys.sources_show?.[source.id]?.combo || ""],
+                ["source_hide", "Hide Only", hotkeys.sources_hide?.[source.id]?.combo || ""],
+              ] as const
+            ).map(([kind, lbl, combo]) => {
+              const isL = listeningKind === kind;
+              return (
+                <div key={kind} className="flex items-center justify-between gap-2">
+                  <span className="text-[11px] text-slate-300">{lbl}</span>
+                  <div className="flex items-center gap-1">
+                    <button
+                      type="button"
+                      onClick={() => setListeningKind(isL ? null : kind)}
+                      className={`min-w-[92px] px-2 py-1 rounded font-mono text-[10px] border transition ${
+                        isL
+                          ? "bg-sky-500/25 border-sky-400 text-sky-200 animate-pulse"
+                          : combo
+                          ? "bg-[#192335] border-sky-500/50 text-sky-300 hover:border-sky-400"
+                          : "bg-[#0d1119] border-[#253149] text-slate-500 hover:text-slate-200"
+                      }`}
+                    >
+                      {isL ? "Press key..." : combo || "Not set"}
+                    </button>
+                    {combo && (
+                      <button
+                        type="button"
+                        onClick={() => clearBind(kind)}
+                        className="p-1 rounded hover:bg-rose-500/20 text-slate-400 hover:text-rose-300"
+                        title="Clear keybind"
+                      >
+                        <Trash2 className="w-3 h-3" />
+                      </button>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
 
         <div className="grid grid-cols-2 gap-2">
           {(

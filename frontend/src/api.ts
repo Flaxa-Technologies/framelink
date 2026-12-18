@@ -312,6 +312,8 @@ export interface LocalState {
     actions: LocalHotkeyAction[];
     scenes: Record<string, { combo: string; raw: string }>;
     sources: Record<string, { combo: string; raw: string }>;
+    sources_show?: Record<string, { combo: string; raw: string }>;
+    sources_hide?: Record<string, { combo: string; raw: string }>;
   };
   last_toast?: { seq: number; msg: string } | null;
 }
@@ -329,9 +331,17 @@ export const localApi = {
   hudResize: () => req("/local/hud/resize", { method: "POST" }),
   checkUpdate: () => req("/local/update/check", { method: "POST" }),
   applyUpdate: () => req("/local/update/apply", { method: "POST" }),
-  saveHotkey: (body: { kind: "action" | "scene" | "source"; id: string; raw: string }) =>
-    req("/local/hotkeys/set", { method: "POST", headers: jsonHeaders, body: JSON.stringify(body) }),
-  resetHotkeys: () => req("/local/hotkeys/reset", { method: "POST" }),
+  saveHotkey: (body: {
+    kind: "action" | "scene" | "source" | "source_show" | "source_hide";
+    id: string;
+    raw: string;
+  }) =>
+    req<{ ok: boolean; hotkeys?: LocalState["hotkeys"] }>("/local/hotkeys/set", {
+      method: "POST",
+      headers: jsonHeaders,
+      body: JSON.stringify(body),
+    }),
+  resetHotkeys: () => req<{ ok: boolean; hotkeys?: LocalState["hotkeys"] }>("/local/hotkeys/reset", { method: "POST" }),
   pauseHotkeys: (paused: boolean) =>
     req("/local/hotkeys/pause", { method: "POST", headers: jsonHeaders, body: JSON.stringify({ paused }) }),
   ubuntuReset: () => req("/local/ubuntu/reset", { method: "POST" }),

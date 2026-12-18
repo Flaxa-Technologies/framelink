@@ -114,6 +114,19 @@ fn spawn_hotkey_executor(rt: Arc<AppRuntime>, rx: mpsc::Receiver<HotkeyTrigger>)
                     });
                     rt.push_toast(if muted_now { "Windows Mic Muted" } else { "Windows Mic Unmuted" });
                 }
+                HotkeyTrigger::Action(ShortcutAction::ToggleWindowCapture) => {
+                    let mut enabled_now = false;
+                    rt.win_cap.update_cfg(|c| {
+                        c.enabled = !c.enabled;
+                        enabled_now = c.enabled;
+                    });
+                    rt.persist_prefs();
+                    rt.push_toast(if enabled_now {
+                        "Game / Window Capture ON"
+                    } else {
+                        "Game Capture OFF (Entire Display)"
+                    });
+                }
                 HotkeyTrigger::Action(act) => {
                     if base.is_empty() {
                         continue;
@@ -182,10 +195,10 @@ fn spawn_hotkey_executor(rt: Arc<AppRuntime>, rx: mpsc::Receiver<HotkeyTrigger>)
                         ShortcutAction::MuteMaster => {
                             if let Ok(resp) = agent.get(&format!("{}/api/config", base)).call() {
                                 if let Ok(cfg) = resp.into_json::<Value>() {
-                                    let muted = !cfg["audio"]["muted"].as_bool().unwrap_or(false);
+                                    let muted = !cfg["audio"]["master_muted"].as_bool().unwrap_or(false);
                                     let _ = agent
                                         .put(&format!("{}/api/config", base))
-                                        .send_json(json!({ "audio": { "muted": muted } }));
+                                        .send_json(json!({ "audio": { "master_muted": muted } }));
                                     rt.push_toast(if muted { "HDMI Audio Muted" } else { "HDMI Audio Unmuted" });
                                 }
                             }
@@ -195,7 +208,7 @@ fn spawn_hotkey_executor(rt: Arc<AppRuntime>, rx: mpsc::Receiver<HotkeyTrigger>)
                                 if let Ok(cfg) = resp.into_json::<Value>() {
                                     if let Some(scenes) = cfg["scenes"].as_array() {
                                         if !scenes.is_empty() {
-                                            let cur = cfg["active_scene_id"].as_str().unwrap_or("");
+                                            let cur = cfg["active_landscape_scene_id"].as_str().unwrap_or("");
                                             let idx = scenes
                                                 .iter()
                                                 .position(|s| s["id"].as_str() == Some(cur))
@@ -204,7 +217,7 @@ fn spawn_hotkey_executor(rt: Arc<AppRuntime>, rx: mpsc::Receiver<HotkeyTrigger>)
                                             if let Some(nid) = next["id"].as_str() {
                                                 let _ = agent
                                                     .put(&format!("{}/api/config", base))
-                                                    .send_json(json!({ "active_scene_id": nid }));
+                                                    .send_json(json!({ "active_landscape_scene_id": nid }));
                                                 rt.push_toast(format!(
                                                     "Scene: {}",
                                                     next["name"].as_str().unwrap_or(nid)
@@ -266,17 +279,25 @@ fn spawn_hotkey_executor(rt: Arc<AppRuntime>, rx: mpsc::Receiver<HotkeyTrigger>)
                             let patch = if is_port {
                                 json!({ "active_portrait_scene_id": sid })
                             } else {
-                                json!({ "active_scene_id": sid })
+                                json!({ "active_landscape_scene_id": sid })
                             };
                             let _ = agent.put(&format!("{}/api/config", base)).send_json(patch);
                             rt.push_toast("Switched Scene (Hotkey)");
                         }
                     }
                 }
-                HotkeyTrigger::ToggleSource(oid) => {
+                HotkeyTrigger::ToggleSource(_)
+                | HotkeyTrigger::ShowSource(_)
+                | HotkeyTrigger::HideSource(_) => {
                     if base.is_empty() {
                         continue;
                     }
+                    let (oid, force_mode): (String, Option<bool>) = match trig {
+                        HotkeyTrigger::ShowSource(id) => (id, Some(true)),
+                        HotkeyTrigger::HideSource(id) => (id, Some(false)),
+                        HotkeyTrigger::ToggleSource(id) => (id, None),
+                        _ => unreachable!(),
+                    };
                     if let Ok(resp) = agent.get(&format!("{}/api/config", base)).call() {
                         if let Ok(mut cfg) = resp.into_json::<Value>() {
                             let mut found_name = String::new();
@@ -288,8 +309,9 @@ fn spawn_hotkey_executor(rt: Arc<AppRuntime>, rx: mpsc::Receiver<HotkeyTrigger>)
                                             for src in sources {
                                                 if src["id"].as_str() == Some(&oid) {
                                                     let cur = src["enabled"].as_bool().unwrap_or(true);
-                                                    src["enabled"] = json!(!cur);
-                                                    now_on = !cur;
+                                                    let next = force_mode.unwrap_or(!cur);
+                                                    src["enabled"] = json!(next);
+                                                    now_on = next;
                                                     found_name =
                                                         src["name"].as_str().unwrap_or(&oid).to_string();
                                                 }
@@ -402,6 +424,8 @@ fn main() {
         actions: prefs.shortcuts.clone(),
         scenes: prefs.scene_hotkeys.clone(),
         sources: prefs.source_hotkeys.clone(),
+        sources_show: prefs.source_show_hotkeys.clone(),
+        sources_hide: prefs.source_hide_hotkeys.clone(),
     }));
     let hk_paused = Arc::new(AtomicBool::new(false));
     let updater = Arc::new(Mutex::new(UpdateState::default()));

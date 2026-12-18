@@ -275,6 +275,7 @@ class MediaEngine:
             "portrait", 1080, 1920, lambda: self._get_overlay_render_state("portrait"), fps=4
         )
         self._sync_live_audio_controls()
+        self.config_version: int = 0
 
         # Cached recording metadata (path -> (size, mtime_ns, codec, duration_sec))
         self._probe_cache: dict[str, tuple[int, int, str, float]] = {}
@@ -349,6 +350,7 @@ class MediaEngine:
                 self._sync_live_video_color()
             self.overlay_landscape.mark_dirty()
             self.overlay_portrait.mark_dirty()
+            self.config_version += 1
             return self.get_public_config()
 
     # ------------------------------------------------------------------

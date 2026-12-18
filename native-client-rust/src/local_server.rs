@@ -109,6 +109,8 @@ impl AppRuntime {
             p.shortcuts = hk.actions.clone();
             p.scene_hotkeys = hk.scenes.clone();
             p.source_hotkeys = hk.sources.clone();
+            p.source_show_hotkeys = hk.sources_show.clone();
+            p.source_hide_hotkeys = hk.sources_hide.clone();
         }
         {
             let h = self.hud.lock().unwrap();
@@ -171,6 +173,20 @@ impl AppRuntime {
         let mut sources_map = serde_json::Map::new();
         for (oid, c) in &hk.sources {
             sources_map.insert(
+                oid.clone(),
+                json!({ "combo": c.format_label(), "raw": c.serialize() }),
+            );
+        }
+        let mut sources_show_map = serde_json::Map::new();
+        for (oid, c) in &hk.sources_show {
+            sources_show_map.insert(
+                oid.clone(),
+                json!({ "combo": c.format_label(), "raw": c.serialize() }),
+            );
+        }
+        let mut sources_hide_map = serde_json::Map::new();
+        for (oid, c) in &hk.sources_hide {
+            sources_hide_map.insert(
                 oid.clone(),
                 json!({ "combo": c.format_label(), "raw": c.serialize() }),
             );
@@ -261,6 +277,8 @@ impl AppRuntime {
                 "actions": actions_json,
                 "scenes": scenes_map,
                 "sources": sources_map,
+                "sources_show": sources_show_map,
+                "sources_hide": sources_hide_map,
             },
             "last_toast": toast_json,
         })
@@ -405,11 +423,26 @@ pub fn start_local_ipc_server(rt: Arc<AppRuntime>) -> u16 {
                                         hk.sources.remove(id);
                                     }
                                 }
+                                "source_show" => {
+                                    if let Some(c) = combo {
+                                        hk.sources_show.insert(id.to_string(), c);
+                                    } else {
+                                        hk.sources_show.remove(id);
+                                    }
+                                }
+                                "source_hide" => {
+                                    if let Some(c) = combo {
+                                        hk.sources_hide.insert(id.to_string(), c);
+                                    } else {
+                                        hk.sources_hide.remove(id);
+                                    }
+                                }
                                 _ => {}
                             }
                         }
                         rt_c.persist_prefs();
-                        write_json(&mut s, 200, &json!({ "ok": true }));
+                        let st = rt_c.build_state_json();
+                        write_json(&mut s, 200, &json!({ "ok": true, "hotkeys": st["hotkeys"] }));
                     }
                     ("POST", "/local/hotkeys/reset") => {
                         {
@@ -417,9 +450,12 @@ pub fn start_local_ipc_server(rt: Arc<AppRuntime>) -> u16 {
                             hk.actions = default_shortcuts();
                             hk.scenes.clear();
                             hk.sources.clear();
+                            hk.sources_show.clear();
+                            hk.sources_hide.clear();
                         }
                         rt_c.persist_prefs();
-                        write_json(&mut s, 200, &json!({ "ok": true }));
+                        let st = rt_c.build_state_json();
+                        write_json(&mut s, 200, &json!({ "ok": true, "hotkeys": st["hotkeys"] }));
                     }
                     ("POST", "/local/hotkeys/pause") => {
                         let paused = body_json["paused"].as_bool().unwrap_or(false);

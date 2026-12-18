@@ -57,7 +57,7 @@ async def lifespan(app: FastAPI):
     engine.shutdown()
 
 
-SERVER_VERSION = "1.6.0"
+SERVER_VERSION = "1.7.0"
 GITHUB_RELEASES_API = "https://api.github.com/repos/Flaxa-Technologies/framelink/releases/latest"
 
 app = FastAPI(title="FrameLink", version=SERVER_VERSION, lifespan=lifespan)
@@ -668,8 +668,13 @@ async def ws_telemetry(websocket: WebSocket) -> None:
     await websocket.accept()
 
     async def sender() -> None:
+        last_cfg_ver = engine.config_version
         while True:
             await websocket.send_json({"type": "status", "data": engine.get_status()})
+            cur_ver = engine.config_version
+            if cur_ver != last_cfg_ver:
+                last_cfg_ver = cur_ver
+                await websocket.send_json({"type": "config", "data": engine.get_public_config()})
             await asyncio.sleep(0.1)
 
     send_task = asyncio.create_task(sender())

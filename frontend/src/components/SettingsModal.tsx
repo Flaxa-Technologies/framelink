@@ -1,11 +1,15 @@
 import React, { useState } from "react";
-import { Radio, RefreshCw, Save, Settings, Sliders, Video, X } from "lucide-react";
-import { api } from "../api";
+import { Keyboard, Radio, RefreshCw, Save, Settings, Sliders, Video, X } from "lucide-react";
+import { api, type LocalState } from "../api";
 import type { DevicesInfo, StudioConfig } from "../types";
+import { HotkeysEditor } from "./ShortcutsModal";
 
 interface Props {
   config: StudioConfig;
   devices: DevicesInfo | null;
+  desktop?: boolean;
+  hotkeys?: LocalState["hotkeys"];
+  onHotkeysUpdated?: (hk: LocalState["hotkeys"]) => void;
   onConfigUpdated: (cfg: StudioConfig) => void;
   onToast: (msg: string) => void;
   onClose: () => void;
@@ -14,11 +18,14 @@ interface Props {
 export const SettingsModal: React.FC<Props> = ({
   config,
   devices,
+  desktop,
+  hotkeys,
+  onHotkeysUpdated,
   onConfigUpdated,
   onToast,
   onClose,
 }) => {
-  const [tab, setTab] = useState<"stream" | "output" | "capture">("stream");
+  const [tab, setTab] = useState<"stream" | "output" | "capture" | "hotkeys">("stream");
   const [landKey, setLandKey] = useState("");
   const [portKey, setPortKey] = useState("");
 
@@ -63,6 +70,7 @@ export const SettingsModal: React.FC<Props> = ({
                 ["stream", "Stream RTMP", Radio],
                 ["output", "Recording Output", Sliders],
                 ["capture", "Capture & Audio", Video],
+                ["hotkeys", "Hotkeys", Keyboard],
               ] as const
             ).map(([id, label, Icon]) => (
               <button
@@ -78,7 +86,7 @@ export const SettingsModal: React.FC<Props> = ({
             ))}
           </nav>
 
-          <div className="flex-1 overflow-y-auto p-4 space-y-5 text-xs">
+          <div className={`flex-1 min-h-0 flex flex-col ${tab === "hotkeys" ? "overflow-hidden" : "overflow-y-auto p-4 space-y-5 text-xs"}`}>
             {tab === "stream" &&
               (["landscape", "portrait"] as const).map((tgt) => {
                 const s = config.streaming[tgt];
@@ -309,6 +317,23 @@ export const SettingsModal: React.FC<Props> = ({
                 )}
               </div>
             )}
+
+            {tab === "hotkeys" &&
+              (desktop && hotkeys ? (
+                <HotkeysEditor
+                  hotkeys={hotkeys}
+                  scenes={config.scenes || []}
+                  portraitScenes={config.portrait_scenes || []}
+                  initialTab="sources"
+                  onHotkeysUpdated={onHotkeysUpdated}
+                  onToast={onToast}
+                />
+              ) : (
+                <div className="p-6 text-center text-slate-400 text-xs">
+                  Global in-game hotkeys (Source Hide/Show, Scene Switching, Recording) are managed natively in the{" "}
+                  <b className="text-slate-200">FrameLink Windows App</b>.
+                </div>
+              ))}
           </div>
         </div>
       </div>

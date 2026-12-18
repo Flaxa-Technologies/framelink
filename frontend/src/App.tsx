@@ -65,10 +65,11 @@ import { InspectorDrawer } from "./components/InspectorDrawer";
 import { RecordingsModal } from "./components/RecordingsModal";
 import { SettingsModal } from "./components/SettingsModal";
 import { SetupInstallerView } from "./components/SetupInstallerView";
-import { ShortcutsModal } from "./components/ShortcutsModal";
+import { ShortcutsModal, type HotkeyTab } from "./components/ShortcutsModal";
 import { UbuntuSetupWizard } from "./components/UbuntuSetupModal";
 import { UpdaterModal } from "./components/UpdaterModal";
 import { WindowCaptureModal } from "./components/WindowCaptureModal";
+import { keyEventToRaw } from "./utils/hotkeyCapture";
 import type {
   AssetItem,
   DevicesInfo,
@@ -137,6 +138,12 @@ function StudioApp() {
   const [showSettings, setShowSettings] = useState(false);
   const [showAudioRouter, setShowAudioRouter] = useState(false);
   const [showShortcuts, setShowShortcuts] = useState(false);
+  const [shortcutFocus, setShortcutFocus] = useState<{
+    tab: HotkeyTab;
+    sourceId?: string | null;
+    sceneId?: string | null;
+  } | null>(null);
+  const [quickBind, setQuickBind] = useState<{ kind: "source" | "scene"; id: string; name: string } | null>(null);
   const [showUbuntuSetup, setShowUbuntuSetup] = useState(false);
   const [showUpdater, setShowUpdater] = useState(false);
   const [showWindowCapture, setShowWindowCapture] = useState(false);
@@ -550,9 +557,43 @@ function StudioApp() {
     window.addEventListener("mouseup", onUp);
   };
 
+  const applyHotkeysState = useCallback((hk: LocalState["hotkeys"]) => {
+    setLocal((prev) => (prev ? { ...prev, hotkeys: hk } : prev));
+  }, []);
+
+  useEffect(() => {
+    if (!desktop) return;
+    if (!quickBind) return;
+    localApi.pauseHotkeys(true).catch(() => {});
+    const onKey = (e: KeyboardEvent) => {
+      e.preventDefault();
+      e.stopPropagation();
+      if (e.key === "Escape") {
+        setQuickBind(null);
+        return;
+      }
+      const raw = keyEventToRaw(e);
+      if (!raw) return;
+      localApi
+        .saveHotkey({ kind: quickBind.kind, id: quickBind.id, raw })
+        .then((res) => {
+          if (res?.hotkeys) applyHotkeysState(res.hotkeys);
+          setQuickBind(null);
+          showToast(`Keybind set for ${quickBind.name}`);
+        })
+        .catch(() => setQuickBind(null));
+    };
+    window.addEventListener("keydown", onKey, true);
+    return () => {
+      window.removeEventListener("keydown", onKey, true);
+      localApi.pauseHotkeys(false).catch(() => {});
+    };
+  }, [desktop, quickBind, applyHotkeysState, showToast]);
+
   const openSceneContextMenu = (e: React.MouseEvent, sc: Scene) => {
     e.preventDefault();
     e.stopPropagation();
+    const scBind = local?.hotkeys.scenes?.[sc.id]?.combo || "";
     setCtxMenu({
       x: e.clientX,
       y: e.clientY,
@@ -566,6 +607,18 @@ function StudioApp() {
             setSelectedSourceId(null);
           },
         },
+        ...(desktop
+          ? [
+              {
+                label: scBind ? `Edit Scene Keybind (${scBind})...` : "Set Scene Switch Keybind...",
+                icon: <Keyboard className="w-3.5 h-3.5" />,
+                onClick: () => {
+                  setShortcutFocus({ tab: "scenes", sceneId: sc.id });
+                  setShowShortcuts(true);
+                },
+              },
+            ]
+          : []),
         { label: "Rename Scene...", icon: <Edit3 className="w-3.5 h-3.5" />, onClick: () => renameScene(sc) },
         { label: "Duplicate Scene", icon: <Copy className="w-3.5 h-3.5" />, onClick: () => duplicateScene(sc) },
         { divider: true },
@@ -586,11 +639,38 @@ function StudioApp() {
     setSelectedSourceId(src.id);
     const cw = activeScene.canvas_width;
     const ch = activeScene.canvas_height;
+    const srcBind = local?.hotkeys.sources?.[src.id]?.combo || "";
     setCtxMenu({
       x: e.clientX,
       y: e.clientY,
       items: [
         { label: "Properties", icon: <Sliders className="w-3.5 h-3.5" />, onClick: () => setShowInspector(true) },
+        ...(desktop
+          ? [
+              {
+                label: srcBind ? `Edit Hide / Show Keybind (${srcBind})...` : "Set Hide / Show Keybind...",
+                icon: <Keyboard className="w-3.5 h-3.5" />,
+                onClick: () => {
+                  setShortcutFocus({ tab: "sources", sourceId: src.id });
+                  setShowShortcuts(true);
+                },
+              },
+              ...(srcBind
+                ? [
+                    {
+                      label: "Clear Hide / Show Keybind",
+                      icon: <Trash2 className="w-3.5 h-3.5" />,
+                      onClick: () => {
+                        localApi.saveHotkey({ kind: "source", id: src.id, raw: "none" }).then((res) => {
+                          if (res?.hotkeys) applyHotkeysState(res.hotkeys);
+                          showToast(`Cleared keybind for ${src.name}`);
+                        });
+                      },
+                    },
+                  ]
+                : []),
+            ]
+          : []),
         { divider: true },
         { label: "Fit to Screen", icon: <Maximize2 className="w-3.5 h-3.5" />, onClick: () => updateSource(src.id, { x: 0, y: 0, width: cw, height: ch }) },
         {
@@ -748,7 +828,7 @@ function StudioApp() {
             </span>
           )}
           <span className="font-semibold text-[#cbd2de]">FrameLink</span>
-          <span className="font-mono">v{local?.app_version || "1.6.0"}</span>
+          <span className="font-mono">v{local?.app_version || "1.7.0"}</span>
         </div>
       </nav>
 
@@ -853,7 +933,14 @@ function StudioApp() {
               >
                 <Palette className="w-3.5 h-3.5" /> Chat HUD
               </button>
-              <button onClick={() => setShowShortcuts(true)} className="p-1 app-btn" title="Global Hotkeys">
+              <button
+                onClick={() => {
+                  setShortcutFocus({ tab: "sources" });
+                  setShowShortcuts(true);
+                }}
+                className="p-1 app-btn"
+                title="Global Hotkeys (Sources, Scenes & Studio)"
+              >
                 <Keyboard className="w-3.5 h-3.5" />
               </button>
               <button onClick={() => setShowUbuntuSetup(true)} className="p-1 app-btn" title="Ubuntu SSH Setup Wizard">
@@ -966,6 +1053,9 @@ function StudioApp() {
           <InspectorDrawer
             source={selectedSource}
             assets={assets}
+            desktop={desktop}
+            hotkeys={local?.hotkeys}
+            onHotkeysUpdated={applyHotkeysState}
             onChange={(p) => updateSource(selectedSource.id, p)}
             onAssetsChanged={reloadAll}
             onToast={showToast}
@@ -1175,24 +1265,32 @@ function StudioApp() {
             </div>
           </div>
           <div className="flex-1 overflow-y-auto p-1 space-y-0.5 bg-[#16181d]">
-            {scenesList.map((sc) => (
-              <button
-                key={sc.id}
-                onClick={() => {
-                  const key = editOrient === "portrait" ? "active_portrait_scene_id" : "active_landscape_scene_id";
-                  api.putConfig({ [key]: sc.id }).then(setConfig);
-                  setSelectedSourceId(null);
-                }}
-                onContextMenu={(e) => openSceneContextMenu(e, sc)}
-                className={`w-full text-left px-2 py-1 rounded-[2px] truncate ${
-                  sc.id === activeScene.id
-                    ? "bg-[#2b5ea8] text-white font-semibold"
-                    : "text-[#cfd5e0] hover:bg-[#252932]"
-                }`}
-              >
-                {sc.name}
-              </button>
-            ))}
+            {scenesList.map((sc) => {
+              const scKey = local?.hotkeys.scenes?.[sc.id]?.combo || "";
+              return (
+                <button
+                  key={sc.id}
+                  onClick={() => {
+                    const key = editOrient === "portrait" ? "active_portrait_scene_id" : "active_landscape_scene_id";
+                    api.putConfig({ [key]: sc.id }).then(setConfig);
+                    setSelectedSourceId(null);
+                  }}
+                  onContextMenu={(e) => openSceneContextMenu(e, sc)}
+                  className={`w-full flex items-center justify-between gap-1 text-left px-2 py-1 rounded-[2px] ${
+                    sc.id === activeScene.id
+                      ? "bg-[#2b5ea8] text-white font-semibold"
+                      : "text-[#cfd5e0] hover:bg-[#252932]"
+                  }`}
+                >
+                  <span className="truncate">{sc.name}</span>
+                  {desktop && scKey && (
+                    <span className="px-1 py-0.25 rounded bg-black/30 font-mono text-[9px] text-sky-200 shrink-0">
+                      {scKey}
+                    </span>
+                  )}
+                </button>
+              );
+            })}
           </div>
         </div>
 
@@ -1230,56 +1328,95 @@ function StudioApp() {
           <div className="flex-1 overflow-y-auto p-1 space-y-0.5 bg-[#16181d]">
             {[...activeScene.sources]
               .sort((a, b) => b.z_index - a.z_index)
-              .map((src) => (
-                <div
-                  key={src.id}
-                  onClick={() => setSelectedSourceId(src.id)}
-                  onDoubleClick={() => { setSelectedSourceId(src.id); setShowInspector(true); }}
-                  onContextMenu={(e) => openSourceListContextMenu(e, src)}
-                  className={`flex items-center justify-between gap-1 px-2 py-1 rounded-[2px] cursor-pointer ${
-                    selectedSourceId === src.id ? "bg-[#2b5ea8] text-white" : "hover:bg-[#252932] text-[#d6dce6]"
-                  }`}
-                >
-                  <span className={`truncate ${src.enabled ? "" : "opacity-45 line-through"}`}>{src.name}</span>
-                  <div className="flex items-center gap-0.5 shrink-0">
-                    <button
-                      onClick={(e) => { e.stopPropagation(); updateSource(src.id, { enabled: !src.enabled }); }}
-                      className="p-0.5 rounded-[2px] hover:bg-black/25"
-                      title={src.enabled ? "Hide" : "Show"}
-                    >
-                      {src.enabled ? <Eye className="w-3 h-3" /> : <EyeOff className="w-3 h-3 opacity-60" />}
-                    </button>
-                    <button
-                      onClick={(e) => { e.stopPropagation(); updateSource(src.id, { locked: !src.locked }); }}
-                      className="p-0.5 rounded-[2px] hover:bg-black/25"
-                      title={src.locked ? "Unlock" : "Lock"}
-                    >
-                      {src.locked ? <Lock className="w-3 h-3 text-amber-300" /> : <Unlock className="w-3 h-3 opacity-70" />}
-                    </button>
-                    <button
-                      onClick={(e) => { e.stopPropagation(); moveSourceZ(src.id, 1); }}
-                      className="p-0.5 rounded-[2px] hover:bg-black/25"
-                      title="Move Up"
-                    >
-                      <ArrowUp className="w-3 h-3" />
-                    </button>
-                    <button
-                      onClick={(e) => { e.stopPropagation(); moveSourceZ(src.id, -1); }}
-                      className="p-0.5 rounded-[2px] hover:bg-black/25"
-                      title="Move Down"
-                    >
-                      <ArrowDown className="w-3 h-3" />
-                    </button>
-                    <button
-                      onClick={(e) => { e.stopPropagation(); deleteSource(src.id); }}
-                      className="p-0.5 rounded-[2px] hover:bg-[#991b1b]"
-                      title="Remove"
-                    >
-                      <Trash2 className="w-3 h-3" />
-                    </button>
+              .map((src) => {
+                const toggleKey = local?.hotkeys.sources?.[src.id]?.combo || "";
+                const showKey = local?.hotkeys.sources_show?.[src.id]?.combo || "";
+                const hideKey = local?.hotkeys.sources_hide?.[src.id]?.combo || "";
+                const anyBind = toggleKey || showKey || hideKey;
+                const isBindingThis = quickBind?.kind === "source" && quickBind.id === src.id;
+                return (
+                  <div
+                    key={src.id}
+                    onClick={() => setSelectedSourceId(src.id)}
+                    onDoubleClick={() => { setSelectedSourceId(src.id); setShowInspector(true); }}
+                    onContextMenu={(e) => openSourceListContextMenu(e, src)}
+                    className={`flex items-center justify-between gap-1 px-2 py-1 rounded-[2px] cursor-pointer ${
+                      selectedSourceId === src.id ? "bg-[#2b5ea8] text-white" : "hover:bg-[#252932] text-[#d6dce6]"
+                    }`}
+                  >
+                    <span className={`truncate ${src.enabled ? "" : "opacity-45 line-through"}`}>{src.name}</span>
+                    <div className="flex items-center gap-0.5 shrink-0">
+                      {desktop && (
+                        <button
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setQuickBind(isBindingThis ? null : { kind: "source", id: src.id, name: src.name });
+                          }}
+                          className={`px-1 py-0.5 rounded-[2px] font-mono text-[9px] flex items-center gap-0.5 transition ${
+                            isBindingThis
+                              ? "bg-sky-400 text-[#0c1220] font-bold animate-pulse"
+                              : anyBind
+                              ? "bg-black/35 border border-sky-400/50 text-sky-200 hover:bg-black/50"
+                              : "hover:bg-black/25 text-[#8d96a6] hover:text-sky-300"
+                          }`}
+                          title={
+                            isBindingThis
+                              ? "Press any key to bind Toggle Hide/Show (Esc to cancel)"
+                              : anyBind
+                              ? `Toggle keybind: ${toggleKey || "(Show/Hide set)"} — Click to rebind or right-click for Show/Hide options`
+                              : "Click to set Toggle Hide / Show keybind"
+                          }
+                        >
+                          {isBindingThis ? (
+                            "Press key..."
+                          ) : toggleKey ? (
+                            toggleKey
+                          ) : anyBind ? (
+                            <Keyboard className="w-3 h-3 text-sky-300" />
+                          ) : (
+                            <Keyboard className="w-3 h-3 opacity-65" />
+                          )}
+                        </button>
+                      )}
+                      <button
+                        onClick={(e) => { e.stopPropagation(); updateSource(src.id, { enabled: !src.enabled }); }}
+                        className="p-0.5 rounded-[2px] hover:bg-black/25"
+                        title={src.enabled ? "Hide" : "Show"}
+                      >
+                        {src.enabled ? <Eye className="w-3 h-3" /> : <EyeOff className="w-3 h-3 opacity-60" />}
+                      </button>
+                      <button
+                        onClick={(e) => { e.stopPropagation(); updateSource(src.id, { locked: !src.locked }); }}
+                        className="p-0.5 rounded-[2px] hover:bg-black/25"
+                        title={src.locked ? "Unlock" : "Lock"}
+                      >
+                        {src.locked ? <Lock className="w-3 h-3 text-amber-300" /> : <Unlock className="w-3 h-3 opacity-70" />}
+                      </button>
+                      <button
+                        onClick={(e) => { e.stopPropagation(); moveSourceZ(src.id, 1); }}
+                        className="p-0.5 rounded-[2px] hover:bg-black/25"
+                        title="Move Up"
+                      >
+                        <ArrowUp className="w-3 h-3" />
+                      </button>
+                      <button
+                        onClick={(e) => { e.stopPropagation(); moveSourceZ(src.id, -1); }}
+                        className="p-0.5 rounded-[2px] hover:bg-black/25"
+                        title="Move Down"
+                      >
+                        <ArrowDown className="w-3 h-3" />
+                      </button>
+                      <button
+                        onClick={(e) => { e.stopPropagation(); deleteSource(src.id); }}
+                        className="p-0.5 rounded-[2px] hover:bg-[#991b1b]"
+                        title="Remove"
+                      >
+                        <Trash2 className="w-3 h-3" />
+                      </button>
+                    </div>
                   </div>
-                </div>
-              ))}
+                );
+              })}
           </div>
         </div>
 
@@ -1560,6 +1697,9 @@ function StudioApp() {
         <SettingsModal
           config={config}
           devices={devices}
+          desktop={desktop}
+          hotkeys={local?.hotkeys}
+          onHotkeysUpdated={applyHotkeysState}
           onConfigUpdated={setConfig}
           onToast={showToast}
           onClose={() => setShowSettings(false)}
@@ -1587,8 +1727,15 @@ function StudioApp() {
           hotkeys={local.hotkeys}
           scenes={config?.scenes || []}
           portraitScenes={config?.portrait_scenes || []}
+          initialTab={shortcutFocus?.tab || "sources"}
+          focusSourceId={shortcutFocus?.sourceId || null}
+          focusSceneId={shortcutFocus?.sceneId || null}
+          onHotkeysUpdated={applyHotkeysState}
           onToast={showToast}
-          onClose={() => setShowShortcuts(false)}
+          onClose={() => {
+            setShowShortcuts(false);
+            setShortcutFocus(null);
+          }}
         />
       )}
 

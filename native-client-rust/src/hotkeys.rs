@@ -17,6 +17,8 @@ pub enum HotkeyTrigger {
     Action(ShortcutAction),
     SwitchScene(String),
     ToggleSource(String),
+    ShowSource(String),
+    HideSource(String),
 }
 
 #[derive(Clone, Default)]
@@ -24,6 +26,8 @@ pub struct HotkeyBindings {
     pub actions: HashMap<ShortcutAction, Option<KeyCombo>>,
     pub scenes: HashMap<String, KeyCombo>,
     pub sources: HashMap<String, KeyCombo>,
+    pub sources_show: HashMap<String, KeyCombo>,
+    pub sources_hide: HashMap<String, KeyCombo>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -39,11 +43,12 @@ pub enum ShortcutAction {
     ToggleChatHudLock,
     ToggleBrb,
     TogglePrivacyShield,
+    ToggleWindowCapture,
     DropMarker,
 }
 
 impl ShortcutAction {
-    pub const ALL: [ShortcutAction; 12] = [
+    pub const ALL: [ShortcutAction; 13] = [
         Self::RecToggle,
         Self::RecPause,
         Self::StreamLandToggle,
@@ -55,6 +60,7 @@ impl ShortcutAction {
         Self::ToggleChatHudLock,
         Self::ToggleBrb,
         Self::TogglePrivacyShield,
+        Self::ToggleWindowCapture,
         Self::DropMarker,
     ];
 
@@ -71,6 +77,7 @@ impl ShortcutAction {
             Self::ToggleChatHudLock => "hotkey_toggle_chat_lock",
             Self::ToggleBrb => "hotkey_toggle_brb",
             Self::TogglePrivacyShield => "hotkey_toggle_privacy",
+            Self::ToggleWindowCapture => "hotkey_toggle_wincap",
             Self::DropMarker => "hotkey_drop_marker",
         }
     }
@@ -88,6 +95,7 @@ impl ShortcutAction {
             Self::ToggleChatHudLock => "Lock / Unlock Game Chat Click-Through",
             Self::ToggleBrb => "Toggle BRB Screen (Live Safe)",
             Self::TogglePrivacyShield => "Toggle Privacy Shield (Hide Screen)",
+            Self::ToggleWindowCapture => "Toggle Game / Window Capture Mode",
             Self::DropMarker => "Drop Stream Highlight Marker",
         }
     }
@@ -169,22 +177,49 @@ pub fn default_shortcuts() -> HashMap<ShortcutAction, Option<KeyCombo>> {
     m.insert(ShortcutAction::ToggleChatHudLock, Some(KeyCombo { ctrl: true, alt: false, shift: true, vk: b'L' as i32 }));
     m.insert(ShortcutAction::ToggleBrb, Some(KeyCombo { ctrl: true, alt: false, shift: true, vk: b'B' as i32 }));
     m.insert(ShortcutAction::TogglePrivacyShield, Some(KeyCombo { ctrl: true, alt: false, shift: true, vk: b'H' as i32 }));
+    m.insert(ShortcutAction::ToggleWindowCapture, None);
     m.insert(ShortcutAction::DropMarker, Some(KeyCombo { ctrl: true, alt: false, shift: true, vk: b'K' as i32 }));
     m
 }
 
 pub fn vk_to_name(vk: i32) -> String {
     match vk {
-        0x70..=0x7B => format!("F{}", vk - 0x70 + 1),
+        0x70..=0x87 => format!("F{}", vk - 0x70 + 1),
         0x41..=0x5A => format!("{}", (vk as u8) as char),
         0x30..=0x39 => format!("{}", (vk as u8) as char),
+        0x60..=0x69 => format!("Num{}", vk - 0x60),
+        0x6A => "Num*".into(),
+        0x6B => "Num+".into(),
+        0x6D => "Num-".into(),
+        0x6E => "Num.".into(),
+        0x6F => "Num/".into(),
+        0x08 => "Backspace".into(),
+        0x09 => "Tab".into(),
+        0x0D => "Enter".into(),
+        0x13 => "Pause".into(),
         0x20 => "Space".into(),
-        0x2D => "Insert".into(),
-        0x2E => "Delete".into(),
-        0x24 => "Home".into(),
-        0x23 => "End".into(),
         0x21 => "PgUp".into(),
         0x22 => "PgDn".into(),
+        0x23 => "End".into(),
+        0x24 => "Home".into(),
+        0x25 => "Left".into(),
+        0x26 => "Up".into(),
+        0x27 => "Right".into(),
+        0x28 => "Down".into(),
+        0x2D => "Insert".into(),
+        0x2E => "Delete".into(),
+        0x91 => "ScrollLock".into(),
+        0xBA => ";".into(),
+        0xBB => "=".into(),
+        0xBC => ",".into(),
+        0xBD => "-".into(),
+        0xBE => ".".into(),
+        0xBF => "/".into(),
+        0xC0 => "`".into(),
+        0xDB => "[".into(),
+        0xDC => "\\".into(),
+        0xDD => "]".into(),
+        0xDE => "'".into(),
         _ => format!("Key({})", vk),
     }
 }
@@ -194,6 +229,8 @@ pub struct ClientPrefs {
     pub shortcuts: HashMap<ShortcutAction, Option<KeyCombo>>,
     pub scene_hotkeys: HashMap<String, KeyCombo>,
     pub source_hotkeys: HashMap<String, KeyCombo>,
+    pub source_show_hotkeys: HashMap<String, KeyCombo>,
+    pub source_hide_hotkeys: HashMap<String, KeyCombo>,
     pub mic_enabled: bool,
     pub mic_device: String,
     pub mic_gain: f32,
@@ -241,6 +278,8 @@ pub fn load_client_prefs(path: &Path) -> ClientPrefs {
         shortcuts: default_shortcuts(),
         scene_hotkeys: HashMap::new(),
         source_hotkeys: HashMap::new(),
+        source_show_hotkeys: HashMap::new(),
+        source_hide_hotkeys: HashMap::new(),
         mic_enabled: false,
         mic_device: String::new(),
         mic_gain: 1.5,
@@ -380,6 +419,14 @@ pub fn load_client_prefs(path: &Path) -> ClientPrefs {
                         if let Some(c) = KeyCombo::deserialize(val) {
                             prefs.source_hotkeys.insert(source_id.to_string(), c);
                         }
+                    } else if let Some(source_id) = other.strip_prefix("source_show_") {
+                        if let Some(c) = KeyCombo::deserialize(val) {
+                            prefs.source_show_hotkeys.insert(source_id.to_string(), c);
+                        }
+                    } else if let Some(source_id) = other.strip_prefix("source_hide_") {
+                        if let Some(c) = KeyCombo::deserialize(val) {
+                            prefs.source_hide_hotkeys.insert(source_id.to_string(), c);
+                        }
                     } else {
                         for act in ShortcutAction::ALL {
                             if act.key_id() == other {
@@ -453,6 +500,12 @@ pub fn save_client_prefs(path: &Path, prefs: &ClientPrefs) {
     for (oid, combo) in &prefs.source_hotkeys {
         out.push_str(&format!("source_key_{}={}\n", oid, combo.serialize()));
     }
+    for (oid, combo) in &prefs.source_show_hotkeys {
+        out.push_str(&format!("source_show_{}={}\n", oid, combo.serialize()));
+    }
+    for (oid, combo) in &prefs.source_hide_hotkeys {
+        out.push_str(&format!("source_hide_{}={}\n", oid, combo.serialize()));
+    }
     if let Some(parent) = path.parent() {
         let _ = std::fs::create_dir_all(parent);
     }
@@ -516,6 +569,26 @@ pub fn spawn_global_hotkey_thread(
                             let k = format!("o:{}", oid);
                             if !prev_down.contains(&k) {
                                 let _ = tx.send(HotkeyTrigger::ToggleSource(oid.clone()));
+                            }
+                            next_down.insert(k);
+                        }
+                    }
+
+                    for (oid, combo) in &snap.sources_show {
+                        if combo_active(combo) {
+                            let k = format!("os:{}", oid);
+                            if !prev_down.contains(&k) {
+                                let _ = tx.send(HotkeyTrigger::ShowSource(oid.clone()));
+                            }
+                            next_down.insert(k);
+                        }
+                    }
+
+                    for (oid, combo) in &snap.sources_hide {
+                        if combo_active(combo) {
+                            let k = format!("oh:{}", oid);
+                            if !prev_down.contains(&k) {
+                                let _ = tx.send(HotkeyTrigger::HideSource(oid.clone()));
                             }
                             next_down.insert(k);
                         }
