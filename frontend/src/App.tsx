@@ -743,7 +743,7 @@ function StudioApp() {
             </span>
           )}
           <span className="font-semibold text-[#cbd2de]">FrameLink</span>
-          <span className="font-mono">v{local?.app_version || "1.4.0"}</span>
+          <span className="font-mono">v{local?.app_version || "1.4.1"}</span>
         </div>
       </nav>
 
@@ -859,16 +859,6 @@ function StudioApp() {
           )}
 
           <button
-            onClick={() => setShowColorModal(true)}
-            className={`flex items-center gap-1 px-2 py-1 app-btn ${
-              config?.video_color?.enabled ? "!bg-[#2b5ea8] !border-[#4b83d6] !text-white" : ""
-            }`}
-            title="Adjust Brightness, Contrast, Saturation, Gamma, Hue & Sharpness"
-          >
-            <Sliders className="w-3.5 h-3.5" /> Color
-          </button>
-
-          <button
             onClick={() => setShowChatPane((v) => !v)}
             className={`p-1 app-btn ${showChatPane ? "!bg-[#2b5ea8] !border-[#4b83d6] !text-white" : ""}`}
             title="Toggle Live Chat & Stream Tools Panel"
@@ -896,6 +886,8 @@ function StudioApp() {
               selectedSourceId={selectedSourceId}
               streamTools={tools}
               videoColor={config?.video_color}
+              colorDrawerOpen={showColorModal}
+              onToggleColorDrawer={() => setShowColorModal((v) => !v)}
               onSelectSource={setSelectedSourceId}
               onUpdateSource={updateSource}
               onAddSource={addSource}
@@ -940,6 +932,8 @@ function StudioApp() {
             selectedSourceId={selectedSourceId}
             streamTools={tools}
             videoColor={config?.video_color}
+            colorDrawerOpen={showColorModal}
+            onToggleColorDrawer={() => setShowColorModal((v) => !v)}
             onSelectSource={setSelectedSourceId}
             onUpdateSource={updateSource}
             onAddSource={addSource}
@@ -961,6 +955,17 @@ function StudioApp() {
             onAssetsChanged={reloadAll}
             onToast={showToast}
             onClose={() => setShowInspector(false)}
+          />
+        )}
+
+        {showColorModal && config && (
+          <ColorGradeModal
+            color={config.video_color || DEFAULT_VIDEO_COLOR}
+            onChange={(nextColor) => {
+              setConfig({ ...config, video_color: nextColor });
+              api.putConfig({ video_color: nextColor }).catch(() => {});
+            }}
+            onClose={() => setShowColorModal(false)}
           />
         )}
 
@@ -1507,17 +1512,6 @@ function StudioApp() {
           onRefresh={reloadAll}
           onToast={showToast}
           onClose={() => setShowRecordings(false)}
-        />
-      )}
-
-      {showColorModal && config && (
-        <ColorGradeModal
-          color={config.video_color || DEFAULT_VIDEO_COLOR}
-          onChange={(nextColor) => {
-            setConfig({ ...config, video_color: nextColor });
-            api.putConfig({ video_color: nextColor }).catch(() => {});
-          }}
-          onClose={() => setShowColorModal(false)}
         />
       )}
 

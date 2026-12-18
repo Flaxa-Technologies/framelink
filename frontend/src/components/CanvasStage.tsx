@@ -38,6 +38,8 @@ interface Props {
   selectedSourceId: string | null;
   streamTools?: StreamToolsStatus;
   videoColor?: VideoColorConfig;
+  colorDrawerOpen?: boolean;
+  onToggleColorDrawer?: () => void;
   onSelectSource: (id: string | null) => void;
   onUpdateSource: (id: string, patch: Partial<SceneSource>) => void;
   onAddSource: (type: SceneSource["type"]) => void;
@@ -60,6 +62,8 @@ export const CanvasStage: React.FC<Props> = ({
   selectedSourceId,
   streamTools,
   videoColor,
+  colorDrawerOpen,
+  onToggleColorDrawer,
   onSelectSource,
   onUpdateSource,
   onAddSource,
@@ -484,6 +488,19 @@ export const CanvasStage: React.FC<Props> = ({
               <Grid2x2 className="w-3 h-3" />
               Guides
             </button>
+
+            {onToggleColorDrawer && (
+              <button
+                onClick={onToggleColorDrawer}
+                className={`flex items-center gap-1 px-2 py-0.5 text-[11px] app-btn ${
+                  colorDrawerOpen || videoColor?.enabled ? "!bg-[#2b5ea8] !border-[#4b83d6] !text-white" : ""
+                }`}
+                title="Live Video Color Grading & Game Environment Presets"
+              >
+                <Sliders className="w-3 h-3" />
+                Color{videoColor?.enabled ? " ●" : ""}
+              </button>
+            )}
 
             {!captureRunning && (
               <button
