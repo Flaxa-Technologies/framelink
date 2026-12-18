@@ -884,7 +884,7 @@ function StudioApp() {
             </span>
           )}
           <span className="font-semibold text-[#cbd2de]">FrameLink</span>
-          <span className="font-mono">v{local?.app_version || "1.9.0"}</span>
+          <span className="font-mono">v{local?.app_version || "1.9.1"}</span>
         </div>
       </nav>
 

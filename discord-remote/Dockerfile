@@ -35,5 +35,5 @@ RUN chmod +x /usr/local/bin/entrypoint.sh /usr/local/bin/audio_bridge.py
 USER discord
 WORKDIR /home/discord
 
-EXPOSE 8095 8096 8097
+EXPOSE 8095 8096 8097 8098/udp 8099/udp
 ENTRYPOINT ["/usr/local/bin/entrypoint.sh"]
