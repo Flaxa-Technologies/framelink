@@ -57,7 +57,7 @@ async def lifespan(app: FastAPI):
     engine.shutdown()
 
 
-SERVER_VERSION = "1.2.1"
+SERVER_VERSION = "1.3.0"
 GITHUB_RELEASES_API = "https://api.github.com/repos/Flaxa-Technologies/framelink/releases/latest"
 
 app = FastAPI(title="FrameLink", version=SERVER_VERSION, lifespan=lifespan)
@@ -224,45 +224,75 @@ def download_recording(filename: str) -> FileResponse:
 
 
 @app.get("/api/recordings/{filename}/play")
-async def play_recording(filename: str, t: float = Query(default=0.0, ge=0.0)) -> StreamingResponse:
+async def play_recording(filename: str, t: float = Query(default=0.0, ge=0.0)) -> Any:
     """
-    Streams any recording (.mkv MJPEG or H.264) as fragmented MP4 for direct HTML5 <video>
-    playback in the web UI. Remuxes H.264 with zero transcode (<1% CPU) or hardware-decodes/encodes
-    MJPEG via VAAPI on demand, terminating immediately when the browser stops playback.
+    YouTube-style instant-seek streaming for any recording (.mkv MJPEG/H.264 + PCM/AAC or .mp4).
+    - Already browser-native H.264+AAC .mp4 with t==0: serves directly with HTTP 206 Range seeking.
+    - Otherwise uses fast pre-input `-ss <t>` seeking, transcodes PCM->AAC (fixing browser MP4
+      playback hangs), remuxes H.264 with zero CPU or encodes MJPEG via VAAPI (with x264 fallback).
     """
-    import os
-    import subprocess
-
     target = _resolve_recording(filename)
     probe = probe_media_file(target)
-    vcodec = (probe.get("video") or {}).get("codec", "")
+    vcodec = str((probe.get("video") or {}).get("codec", "")).lower()
+    acodec = str((probe.get("audio") or {}).get("codec", "")).lower()
+    has_audio = bool(probe.get("audio"))
+
+    # Native MP4 H.264 + AAC (or video-only) supports instant HTTP 206 byte-range seeking directly!
+    if target.suffix.lower() == ".mp4" and vcodec == "h264" and (not has_audio or acodec == "aac") and t <= 0.0:
+        return FileResponse(path=str(target), media_type="video/mp4")
 
     cmd = ["ffmpeg", "-hide_banner", "-loglevel", "error"]
     env = os.environ.copy()
+    use_vaapi = vcodec != "h264" and Path("/dev/dri/renderD128").exists()
+
+    if t > 0:
+        cmd.extend(["-ss", f"{t:.2f}"])
 
     if vcodec == "h264":
-        if t > 0:
-            cmd.extend(["-ss", f"{t:.2f}"])
-        cmd.extend(["-i", str(target), "-avoid_negative_ts", "make_zero", "-c:v", "copy", "-c:a", "copy"])
-    else:
-        env.setdefault("LIBVA_DRIVER_NAME", "i965")
-        if t > 0:
-            cmd.extend(["-ss", f"{t:.2f}"])
         cmd.extend([
-            "-hwaccel", "vaapi",
-            "-hwaccel_device", "/dev/dri/renderD128",
-            "-hwaccel_output_format", "vaapi",
             "-i", str(target),
+            "-map", "0:v:0",
+            "-map", "0:a:0?",
             "-avoid_negative_ts", "make_zero",
-            "-vf", "scale_vaapi=format=nv12",
+            "-c:v", "copy",
+        ])
+    elif use_vaapi:
+        env.setdefault("LIBVA_DRIVER_NAME", "i965")
+        cmd.extend([
+            "-vaapi_device", "/dev/dri/renderD128",
+            "-i", str(target),
+            "-map", "0:v:0",
+            "-map", "0:a:0?",
+            "-avoid_negative_ts", "make_zero",
+            "-vf", "format=nv12,hwupload",
             "-c:v", "h264_vaapi",
             "-rc_mode", "CQP",
-            "-qp", "19",
-            "-async_depth", "4",
+            "-qp", "22",
             "-g", "60",
             "-bf", "0",
-            "-c:a", "copy",
         ])
+    else:
+        cmd.extend([
+            "-i", str(target),
+            "-map", "0:v:0",
+            "-map", "0:a:0?",
+            "-avoid_negative_ts", "make_zero",
+            "-c:v", "libx264",
+            "-preset", "ultrafast",
+            "-tune", "zerolatency",
+            "-crf", "24",
+            "-pix_fmt", "yuv420p",
+            "-g", "60",
+        ])
+
+    # MP4 container requires AAC audio (never raw pcm_s16le which causes infinite loading!)
+    if has_audio:
+        if acodec == "aac":
+            cmd.extend(["-c:a", "copy"])
+        else:
+            cmd.extend(["-c:a", "aac", "-b:a", "160k", "-ac", "2", "-ar", "48000"])
+    else:
+        cmd.append("-an")
 
     cmd.extend(["-movflags", "frag_keyframe+empty_moov+default_base_moof", "-f", "mp4", "pipe:1"])
     proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=env)

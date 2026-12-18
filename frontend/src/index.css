@@ -49,6 +49,13 @@
     background: transparent !important;
     background-color: transparent !important;
   }
+
+  html.hud-transparent ::-webkit-scrollbar,
+  body.hud-transparent ::-webkit-scrollbar {
+    display: none !important;
+    width: 0 !important;
+    height: 0 !important;
+  }
 }
 
 /* Native Desktop Panel & Control Primitives */

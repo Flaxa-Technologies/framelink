@@ -7,23 +7,23 @@ import { hexToRgba } from "./ChatHudModal";
 const DEFAULT_HUD: HudConfig = {
   visible: true,
   locked: false,
-  opacity: 0.55,
-  bg_color: "#0d1016",
+  opacity: 0.0,
+  bg_color: "#000000",
   msg_bg_color: "#000000",
-  msg_bg_opacity: 0.25,
-  text_color: "#f3f4f6",
+  msg_bg_opacity: 0.0,
+  text_color: "#ffffff",
   author_color: "#38bdf8",
   use_custom_author_color: false,
   border_color: "#3b82f6",
   show_border: false,
   text_shadow: true,
   font_size: 14,
-  font_bold: false,
+  font_bold: true,
   compact: false,
   show_badges: true,
   show_stats: true,
   align: "left",
-  corner_radius: 6,
+  corner_radius: 0,
 };
 
 export const GameChatHud: React.FC = () => {
@@ -93,8 +93,11 @@ export const GameChatHud: React.FC = () => {
 
   const hud: HudConfig = local?.hud ? { ...DEFAULT_HUD, ...local.hud } : DEFAULT_HUD;
   const locked = hud.locked;
+  const pureTransparent = hud.opacity <= 0.01;
+  const noMsgBox = hud.msg_bg_opacity <= 0.01 || pureTransparent;
+
   const textShadowStyle = hud.text_shadow
-    ? "0 1px 2px rgba(0,0,0,0.95), 0 0 6px rgba(0,0,0,0.9)"
+    ? "0 1px 2px rgba(0,0,0,0.98), 0 0 4px rgba(0,0,0,0.95), 1px 0 2px rgba(0,0,0,0.9), -1px 0 2px rgba(0,0,0,0.9)"
     : "none";
 
   const live = Boolean(status?.streaming.landscape.active || status?.streaming.portrait.active);
@@ -106,16 +109,16 @@ export const GameChatHud: React.FC = () => {
     <div
       className="h-screen w-screen flex flex-col overflow-hidden"
       style={{
-        backgroundColor: hexToRgba(hud.bg_color, hud.opacity),
-        borderRadius: hud.corner_radius,
+        backgroundColor: pureTransparent ? "transparent" : hexToRgba(hud.bg_color, hud.opacity),
+        borderRadius: pureTransparent ? 0 : hud.corner_radius,
         border: !locked
-          ? "1.5px solid rgba(251, 191, 36, 0.9)"
-          : hud.show_border
+          ? "1.5px dashed rgba(251, 191, 36, 0.9)"
+          : hud.show_border && !pureTransparent
           ? `1px solid ${hud.border_color}`
-          : "1px solid transparent",
+          : "none",
       }}
     >
-      {/* Top Drag Header (only shown when unlocked so user can drag/position over game) */}
+      {/* Top Drag Header (only shown when unlocked so user can position over game) */}
       {!locked && (
         <div
           onMouseDown={() => localApi.hudDrag()}
@@ -144,16 +147,16 @@ export const GameChatHud: React.FC = () => {
       {/* Compact Live Mini-Stats Strip */}
       {hud.show_stats && (
         <div
-          className="px-2.5 py-1 flex flex-wrap items-center gap-2 text-[11px] font-mono shrink-0"
+          className="px-2 py-1 flex flex-wrap items-center gap-2 text-[11px] font-mono shrink-0"
           style={{
-            borderBottom: hud.opacity > 0.05 ? "1px solid rgba(255,255,255,0.08)" : "none",
+            borderBottom: !pureTransparent ? "1px solid rgba(255,255,255,0.08)" : "none",
             textShadow: textShadowStyle,
           }}
         >
           {live ? (
             <span className="text-rose-400 font-bold">● LIVE {fmtDuration(dur)}</span>
           ) : (
-            <span className="text-slate-300">● OFFLINE</span>
+            <span className="text-slate-200">● OFFLINE</span>
           )}
           {Boolean(status?.chat?.viewer_count) && (
             <span className="text-sky-300">{status?.chat.viewer_count} watching</span>
@@ -167,33 +170,46 @@ export const GameChatHud: React.FC = () => {
         </div>
       )}
 
-      {/* Messages */}
+      {/* Messages — pure floating text with ZERO box when 100% transparent! */}
       <div
-        className={`flex-1 overflow-y-auto px-2 py-1.5 flex flex-col ${hud.compact ? "gap-0.5" : "gap-1.5"}`}
+        className={`flex-1 overflow-y-auto px-2 py-1 flex flex-col ${hud.compact ? "gap-0.5" : "gap-1"}`}
         style={{
           fontSize: hud.font_size,
           fontWeight: hud.font_bold ? 600 : 400,
           textAlign: hud.align,
           textShadow: textShadowStyle,
+          scrollbarWidth: "none",
         }}
       >
         {msgs.length === 0 ? (
-          <div className="text-slate-300/80 text-xs py-3">
-            {status?.chat?.connected
-              ? "Connected — waiting for live chat..."
-              : "Connect YouTube or Twitch chat in FrameLink."}
-          </div>
+          !locked ? (
+            <div className="text-slate-200/80 text-xs py-2">
+              {status?.chat?.connected
+                ? "Connected — waiting for live chat..."
+                : "Connect YouTube or Twitch chat in FrameLink."}
+            </div>
+          ) : null
         ) : (
           msgs.map((m) => (
             <div
               key={m.seq}
-              className={hud.compact ? "px-1.5 py-0.5 leading-tight" : "px-2 py-1 leading-snug"}
+              className={
+                noMsgBox
+                  ? hud.compact
+                    ? "py-0 leading-tight"
+                    : "py-0.5 leading-snug"
+                  : hud.compact
+                  ? "px-1.5 py-0.5 leading-tight"
+                  : "px-2 py-1 leading-snug"
+              }
               style={{
                 backgroundColor: m.superchat
-                  ? "rgba(180, 83, 9, 0.72)"
+                  ? "rgba(180, 83, 9, 0.78)"
+                  : noMsgBox
+                  ? "transparent"
                   : hexToRgba(hud.msg_bg_color, hud.msg_bg_opacity),
-                border: m.superchat ? "1px solid rgba(251, 191, 36, 0.7)" : "none",
-                borderRadius: Math.max(0, hud.corner_radius - 2),
+                border: m.superchat ? "1px solid rgba(251, 191, 36, 0.75)" : "none",
+                borderRadius: noMsgBox && !m.superchat ? 0 : Math.max(0, hud.corner_radius - 2),
               }}
             >
               {m.superchat && <span className="text-amber-300 font-bold mr-1">[{m.superchat}]</span>}
@@ -215,16 +231,13 @@ export const GameChatHud: React.FC = () => {
         <div ref={endRef} />
       </div>
 
-      {/* Footer Resize Grip — ONLY visible when unlocked so locked HUD is 100% clean over gameplay! */}
+      {/* Footer Resize Grip — ONLY visible when unlocked */}
       {!locked && (
         <div className="px-2 py-1 bg-[#1c1f26]/95 border-t border-amber-400/35 flex items-center justify-between text-[10px] text-amber-300 shrink-0">
           <span className="flex items-center gap-1">
             <LockOpen className="w-2.5 h-2.5" /> Ctrl+Shift+L lock · Ctrl+Shift+C hide
           </span>
-          <span
-            onMouseDown={() => localApi.hudResize()}
-            className="cursor-nwse-resize font-semibold px-1"
-          >
+          <span onMouseDown={() => localApi.hudResize()} className="cursor-nwse-resize font-semibold px-1">
             ◢ Resize
           </span>
         </div>

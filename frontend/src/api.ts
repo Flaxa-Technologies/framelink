@@ -148,6 +148,8 @@ export interface LocalAudioState {
     mic_gain: number;
     mic_muted: boolean;
     mic_noise_gate_db: number;
+    route_mic_to_hdmi: boolean;
+    send_mic_to_ubuntu: boolean;
     splitter_enabled: boolean;
     loopback_device: string;
     hdmi_target_device: string;
@@ -155,6 +157,7 @@ export interface LocalAudioState {
     splitter_gain: number;
   };
   mic_active: boolean;
+  mic_hdmi_active: boolean;
   mic_ws_connected: boolean;
   mic_rms_db: number;
   mic_error: string;
@@ -162,6 +165,41 @@ export interface LocalAudioState {
   desktop_ws_connected: boolean;
   desktop_rms_db: number;
   splitter_error: string;
+}
+
+export interface LocalMediaState {
+  download_dir: string;
+  ffmpeg_available: boolean;
+  available_encoders: string[];
+  installing_ffmpeg: boolean;
+  ffmpeg_install_msg: string;
+  download: {
+    active: boolean;
+    filename: string;
+    dest_path: string;
+    bytes_done: number;
+    total_bytes: number;
+    speed_mbps: number;
+    retries: number;
+    status_msg: string;
+    error: string | null;
+    last_completed_path: string | null;
+  };
+  compress: {
+    active: boolean;
+    source_path: string;
+    output_path: string;
+    encoder: string;
+    progress_pct: number;
+    speed: string;
+    status_msg: string;
+    error: string | null;
+    source_size_bytes: number;
+    output_size_bytes: number;
+    last_completed_source: string | null;
+    last_completed_output: string | null;
+    last_saved_pct: number;
+  };
 }
 
 export interface LocalUpdaterState {
@@ -231,6 +269,7 @@ export interface LocalState {
   audio: LocalAudioState;
   updater: LocalUpdaterState;
   ubuntu_setup: LocalUbuntuSetupState;
+  media?: LocalMediaState;
   hotkeys: {
     actions: LocalHotkeyAction[];
     scenes: Record<string, { combo: string; raw: string }>;
@@ -285,6 +324,32 @@ export const localApi = {
     req("/local/setup/save-server", { method: "POST", headers: jsonHeaders, body: JSON.stringify({ server_addr }) }),
   setupLaunch: () => req("/local/setup/launch", { method: "POST" }),
   setupClose: () => req("/local/setup/close", { method: "POST" }),
+
+  // Native resumable multi-GB downloader + Windows GPU/CPU local video compressor
+  mediaPickDir: () => req<{ dir: string | null }>("/local/media/pick-dir", { method: "POST" }),
+  mediaPickFile: () => req<{ path: string | null }>("/local/media/pick-file", { method: "POST" }),
+  mediaDownload: (body: {
+    filename: string;
+    auto_compress?: boolean;
+    encoder?: string;
+    crf?: number;
+    container?: string;
+    delete_raw?: boolean;
+  }) => req("/local/media/download", { method: "POST", headers: jsonHeaders, body: JSON.stringify(body) }),
+  mediaCancelDownload: () => req("/local/media/download/cancel", { method: "POST" }),
+  mediaCompress: (body: {
+    source_path: string;
+    encoder: string;
+    crf: number;
+    container: string;
+    delete_raw: boolean;
+  }) => req("/local/media/compress", { method: "POST", headers: jsonHeaders, body: JSON.stringify(body) }),
+  mediaCancelCompress: () => req("/local/media/compress/cancel", { method: "POST" }),
+  mediaInstallFfmpeg: () => req("/local/media/install-ffmpeg", { method: "POST" }),
+  mediaDeleteFile: (path: string) =>
+    req("/local/media/delete-file", { method: "POST", headers: jsonHeaders, body: JSON.stringify({ path }) }),
+  mediaOpenFolder: (path?: string) =>
+    req("/local/media/open-folder", { method: "POST", headers: jsonHeaders, body: JSON.stringify({ path: path || "" }) }),
 };
 
 export function fmtDuration(sec: number): string {

@@ -4,6 +4,7 @@ mod audio;
 mod client;
 mod diag;
 mod hotkeys;
+mod local_media;
 mod local_server;
 mod ubuntu_setup;
 mod ui_assets;
@@ -21,6 +22,8 @@ use tao::dpi::LogicalSize;
 use tao::event::{Event, WindowEvent};
 use tao::event_loop::{ControlFlow, EventLoopBuilder};
 use tao::window::{ResizeDirection, Window, WindowBuilder};
+#[cfg(windows)]
+use tao::platform::windows::{WindowBuilderExtWindows, WindowExtWindows};
 use wry::{WebContext, WebView, WebViewBuilder};
 #[cfg(windows)]
 use wry::WebViewBuilderExtWindows;
@@ -30,6 +33,7 @@ use client::SharedNetState;
 use hotkeys::{
     load_client_prefs, spawn_global_hotkey_thread, HotkeyBindings, HotkeyTrigger, ShortcutAction,
 };
+use local_media::LocalMediaState;
 use local_server::{start_local_ipc_server, AppEvent, AppRuntime, HudState};
 use ubuntu_setup::UbuntuSetupState;
 use ui_assets::{decode_window_icon, low_ram_webview_args, webview_data_dir};
@@ -298,6 +302,60 @@ fn spawn_hotkey_executor(rt: Arc<AppRuntime>, rx: mpsc::Receiver<HotkeyTrigger>)
     });
 }
 
+#[cfg(windows)]
+fn apply_hud_win32_style(win: &Window, locked: bool) {
+    use winapi::shared::windef::HWND;
+    use winapi::um::winuser::{
+        GetWindowLongPtrW, SetClassLongPtrW, SetWindowLongPtrW, SetWindowPos, GCLP_HBRBACKGROUND,
+        GWL_EXSTYLE, HWND_TOPMOST, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+        WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT,
+    };
+
+    #[link(name = "dwmapi")]
+    extern "system" {
+        fn DwmSetWindowAttribute(
+            hwnd: HWND,
+            dwAttribute: u32,
+            pvAttribute: *const std::ffi::c_void,
+            cbAttribute: u32,
+        ) -> i32;
+    }
+
+    let hwnd = win.hwnd() as HWND;
+    unsafe {
+        // Prevent Windows WM_ERASEBKGND from painting a solid white brush when switching apps
+        SetClassLongPtrW(hwnd, GCLP_HBRBACKGROUND, 0);
+
+        // Disable Win11 DWM rounded-corner white backdrop on transparent WebView2 HWNDs
+        // DWMWA_WINDOW_CORNER_PREFERENCE = 33, DWMWCP_DONOTROUND = 1
+        let dont_round: u32 = 1;
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            33,
+            (&dont_round as *const u32).cast(),
+            std::mem::size_of::<u32>() as u32,
+        );
+
+        let mut ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
+        ex |= WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_LAYERED;
+        if locked {
+            ex |= WS_EX_NOACTIVATE | WS_EX_TRANSPARENT;
+        } else {
+            ex &= !(WS_EX_NOACTIVATE | WS_EX_TRANSPARENT);
+        }
+        SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex as isize);
+        SetWindowPos(
+            hwnd,
+            HWND_TOPMOST,
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+        );
+    }
+}
+
 fn main() {
     diag::init_diag();
     wv2_loader::init();
@@ -311,6 +369,8 @@ fn main() {
     let audio = SharedAudioState::new();
     audio.update_cfg(|c| {
         c.mic_device = prefs.mic_device.clone();
+        c.route_mic_to_hdmi = prefs.route_mic_to_hdmi;
+        c.send_mic_to_ubuntu = prefs.send_mic_to_ubuntu;
         c.loopback_device = prefs.loopback_device.clone();
         c.hdmi_target_device = prefs.hdmi_target_device.clone();
         c.send_desktop_to_ubuntu = prefs.send_desktop_to_ubuntu;
@@ -325,6 +385,7 @@ fn main() {
     let hk_paused = Arc::new(AtomicBool::new(false));
     let updater = Arc::new(Mutex::new(UpdateState::default()));
     let ubuntu = Arc::new(Mutex::new(UbuntuSetupState::default()));
+    let media = LocalMediaState::new();
 
     let hud_state = HudState {
         visible: false,
@@ -361,6 +422,7 @@ fn main() {
         hotkeys_paused: hk_paused.clone(),
         updater: updater.clone(),
         ubuntu,
+        media,
         hud: Mutex::new(hud_state),
         toast: Mutex::new((0, String::new())),
         proxy,
@@ -425,15 +487,21 @@ fn main() {
                 let h = rt.hud.lock().unwrap().clone();
                 if h.visible {
                     if hud_slot.is_none() {
-                        let hw = WindowBuilder::new()
+                        let hb = WindowBuilder::new()
                             .with_title("FrameLink Chat HUD")
                             .with_inner_size(LogicalSize::new(360.0, 440.0))
                             .with_decorations(false)
                             .with_transparent(true)
-                            .with_always_on_top(true)
-                            .build(elwt);
+                            .with_always_on_top(true);
+                        #[cfg(windows)]
+                        let hb = hb
+                            .with_undecorated_shadow(false)
+                            .with_skip_taskbar(true);
+                        let hw = hb.build(elwt);
                         if let Ok(hw) = hw {
                             let _ = hw.set_ignore_cursor_events(h.locked);
+                            #[cfg(windows)]
+                            apply_hud_win32_style(&hw, h.locked);
                             let hud_url = format!("http://127.0.0.1:{}/?mode=hud&desktop=1", ipc_port);
                             let hwb = WebViewBuilder::new_with_web_context(&mut web_ctx)
                                 .with_devtools(false)
@@ -450,6 +518,8 @@ fn main() {
                         }
                     } else if let Some((ref hw, _)) = hud_slot {
                         let _ = hw.set_ignore_cursor_events(h.locked);
+                        #[cfg(windows)]
+                        apply_hud_win32_style(hw, h.locked);
                         hw.set_always_on_top(true);
                     }
                 } else {

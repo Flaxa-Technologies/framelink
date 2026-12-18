@@ -195,6 +195,8 @@ pub struct ClientPrefs {
     pub scene_hotkeys: HashMap<String, KeyCombo>,
     pub source_hotkeys: HashMap<String, KeyCombo>,
     pub mic_device: String,
+    pub route_mic_to_hdmi: bool,
+    pub send_mic_to_ubuntu: bool,
     pub loopback_device: String,
     pub hdmi_target_device: String,
     pub send_desktop_to_ubuntu: bool,
@@ -229,9 +231,11 @@ pub fn load_client_prefs(path: &Path) -> ClientPrefs {
         scene_hotkeys: HashMap::new(),
         source_hotkeys: HashMap::new(),
         mic_device: String::new(),
+        route_mic_to_hdmi: true,
+        send_mic_to_ubuntu: false,
         loopback_device: String::new(),
         hdmi_target_device: String::new(),
-        send_desktop_to_ubuntu: true,
+        send_desktop_to_ubuntu: false,
         mic_noise_gate_db: -90.0,
         dock_height: 248.0,
         preview_fps: 20,
@@ -271,9 +275,11 @@ pub fn load_client_prefs(path: &Path) -> ClientPrefs {
             match key {
                 "server" if !val.is_empty() => prefs.server_addr = val.to_string(),
                 "mic_device" => prefs.mic_device = val.to_string(),
+                "route_mic_to_hdmi" => prefs.route_mic_to_hdmi = val != "false",
+                "send_mic_to_ubuntu" => prefs.send_mic_to_ubuntu = val == "true",
                 "loopback_device" => prefs.loopback_device = val.to_string(),
                 "hdmi_target_device" => prefs.hdmi_target_device = val.to_string(),
-                "send_desktop_to_ubuntu" => prefs.send_desktop_to_ubuntu = val != "false",
+                "send_desktop_to_ubuntu" => prefs.send_desktop_to_ubuntu = val == "true",
                 "mic_noise_gate_db" => {
                     if let Ok(g) = val.parse::<f32>() {
                         prefs.mic_noise_gate_db = g.clamp(-90.0, -15.0);
@@ -349,9 +355,11 @@ pub fn load_client_prefs(path: &Path) -> ClientPrefs {
 
 pub fn save_client_prefs(path: &Path, prefs: &ClientPrefs) {
     let mut out = format!(
-        "server={}\nmic_device={}\nloopback_device={}\nhdmi_target_device={}\nsend_desktop_to_ubuntu={}\nmic_noise_gate_db={:.0}\ndock_height={:.0}\npreview_fps={}\nchat_platform={}\nchat_target={}\nchat_hud_opacity={:.2}\nchat_hud_bg_color={}\nchat_hud_msg_bg_color={}\nchat_hud_msg_bg_opacity={:.2}\nchat_hud_text_color={}\nchat_hud_author_color={}\nchat_hud_use_custom_author_color={}\nchat_hud_border_color={}\nchat_hud_show_border={}\nchat_hud_text_shadow={}\nchat_hud_font_size={:.0}\nchat_hud_font_bold={}\nchat_hud_compact={}\nchat_hud_show_badges={}\nchat_hud_show_stats={}\nchat_hud_align={}\nchat_hud_corner_radius={:.0}\n",
+        "server={}\nmic_device={}\nroute_mic_to_hdmi={}\nsend_mic_to_ubuntu={}\nloopback_device={}\nhdmi_target_device={}\nsend_desktop_to_ubuntu={}\nmic_noise_gate_db={:.0}\ndock_height={:.0}\npreview_fps={}\nchat_platform={}\nchat_target={}\nchat_hud_opacity={:.2}\nchat_hud_bg_color={}\nchat_hud_msg_bg_color={}\nchat_hud_msg_bg_opacity={:.2}\nchat_hud_text_color={}\nchat_hud_author_color={}\nchat_hud_use_custom_author_color={}\nchat_hud_border_color={}\nchat_hud_show_border={}\nchat_hud_text_shadow={}\nchat_hud_font_size={:.0}\nchat_hud_font_bold={}\nchat_hud_compact={}\nchat_hud_show_badges={}\nchat_hud_show_stats={}\nchat_hud_align={}\nchat_hud_corner_radius={:.0}\n",
         prefs.server_addr.trim(),
         prefs.mic_device,
+        prefs.route_mic_to_hdmi,
+        prefs.send_mic_to_ubuntu,
         prefs.loopback_device,
         prefs.hdmi_target_device,
         prefs.send_desktop_to_ubuntu,

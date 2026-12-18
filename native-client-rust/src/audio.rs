@@ -16,6 +16,8 @@ pub struct AudioRoutingConfig {
     pub mic_gain: f32,
     pub mic_muted: bool,
     pub mic_noise_gate_db: f32, // -90 = disabled, -60..-20 = active threshold
+    pub route_mic_to_hdmi: bool,
+    pub send_mic_to_ubuntu: bool,
 
     pub splitter_enabled: bool,
     pub loopback_device: String,    // "" = default output
@@ -32,10 +34,12 @@ impl Default for AudioRoutingConfig {
             mic_gain: 1.0,
             mic_muted: false,
             mic_noise_gate_db: -90.0,
+            route_mic_to_hdmi: true,
+            send_mic_to_ubuntu: false,
             splitter_enabled: false,
             loopback_device: String::new(),
             hdmi_target_device: String::new(),
-            send_desktop_to_ubuntu: true,
+            send_desktop_to_ubuntu: false,
             splitter_gain: 1.0,
         }
     }
@@ -54,6 +58,7 @@ pub struct SharedAudioState {
 
     pub mic_rms_db: Mutex<f32>,
     pub mic_ws_connected: AtomicBool,
+    pub mic_hdmi_active: AtomicBool,
     pub mic_active: AtomicBool,
     pub mic_error: Mutex<String>,
 
@@ -78,6 +83,7 @@ impl SharedAudioState {
             output_devices: Mutex::new(Vec::new()),
             mic_rms_db: Mutex::new(-90.0),
             mic_ws_connected: AtomicBool::new(false),
+            mic_hdmi_active: AtomicBool::new(false),
             mic_active: AtomicBool::new(false),
             mic_error: Mutex::new(String::new()),
             desktop_rms_db: Mutex::new(-90.0),
@@ -120,7 +126,7 @@ impl SharedAudioState {
             let mut g = self.cfg.lock().unwrap();
             f(&mut g);
             self.mic_gain_x1000
-                .store((g.mic_gain.clamp(0.0, 2.0) * 1000.0) as u32, Ordering::Relaxed);
+                .store((g.mic_gain.clamp(0.0, 4.0) * 1000.0) as u32, Ordering::Relaxed);
             self.mic_muted_atomic.store(g.mic_muted, Ordering::Relaxed);
             self.mic_gate_db_i32
                 .store(g.mic_noise_gate_db.round() as i32, Ordering::Relaxed);
@@ -474,7 +480,8 @@ fn build_pcm_capture_stream(
 
 fn build_ring_playback_stream(
     dev: &Device,
-    ring: Arc<Mutex<VecDeque<i16>>>,
+    desktop_ring: Arc<Mutex<VecDeque<i16>>>,
+    mic_ring: Arc<Mutex<VecDeque<i16>>>,
     err_target: Arc<Mutex<String>>,
 ) -> Result<Stream, String> {
     let def = dev
@@ -485,17 +492,34 @@ fn build_ring_playback_stream(
     let out_rate = cfg.sample_rate.0.max(8000);
     let channels = cfg.channels as usize;
 
-    // Resample 48kHz ring samples -> target device rate linearly
+    // Resample 48kHz mixed (desktop + mic) ring samples -> target HDMI capture device rate
     let phase = Arc::new(Mutex::new((0.0_f64, [0.0_f32; 2], [0.0_f32; 2])));
     let step = 48000.0_f64 / out_rate as f64;
 
     let fill_stereo = move |out_frames: usize, emit: &mut dyn FnMut(usize, f32, f32)| {
-        let mut q = ring.lock().unwrap();
+        let mut dq = desktop_ring.lock().unwrap();
+        let mut mq = mic_ring.lock().unwrap();
+        // Prevent drift buildup if either ring grows slightly ahead
+        while dq.len() > 12000 {
+            dq.pop_front();
+            dq.pop_front();
+        }
+        while mq.len() > 12000 {
+            mq.pop_front();
+            mq.pop_front();
+        }
+        let mut pop_mixed = || -> [f32; 2] {
+            let dl = dq.pop_front().unwrap_or(0) as f32 / 32768.0;
+            let dr = dq.pop_front().unwrap_or(0) as f32 / 32768.0;
+            let ml = mq.pop_front().unwrap_or(0) as f32 / 32768.0;
+            let mr = mq.pop_front().unwrap_or(0) as f32 / 32768.0;
+            [(dl + ml).clamp(-1.0, 1.0), (dr + mr).clamp(-1.0, 1.0)]
+        };
+
         let mut st = phase.lock().unwrap();
         if out_rate == 48000 {
             for f in 0..out_frames {
-                let l = q.pop_front().unwrap_or(0) as f32 / 32768.0;
-                let r = q.pop_front().unwrap_or(0) as f32 / 32768.0;
+                let [l, r] = pop_mixed();
                 emit(f, l, r);
             }
             return;
@@ -503,9 +527,7 @@ fn build_ring_playback_stream(
         for f in 0..out_frames {
             while st.0 >= 1.0 {
                 st.1 = st.2;
-                let nl = q.pop_front().unwrap_or(0) as f32 / 32768.0;
-                let nr = q.pop_front().unwrap_or(0) as f32 / 32768.0;
-                st.2 = [nl, nr];
+                st.2 = pop_mixed();
                 st.0 -= 1.0;
             }
             let t = st.0 as f32;
@@ -576,11 +598,16 @@ pub fn spawn_audio_routing_supervisor(audio: Arc<SharedAudioState>, net: Arc<Sha
 
         let mut mic_stream: Option<Stream> = None;
         let mut mic_ws_stop: Option<Arc<AtomicBool>> = None;
+        let mut mic_meter_stop: Option<Arc<AtomicBool>> = None;
 
         let mut split_in_stream: Option<Stream> = None;
-        let mut split_out_stream: Option<Stream> = None;
+        let mut hdmi_out_stream: Option<Stream> = None;
+        let mut hdmi_out_dev_name = String::new();
         let mut split_ws_stop: Option<Arc<AtomicBool>> = None;
         let mut split_meter_stop: Option<Arc<AtomicBool>> = None;
+
+        let desktop_hdmi_ring = Arc::new(Mutex::new(VecDeque::<i16>::with_capacity(8192)));
+        let mic_hdmi_ring = Arc::new(Mutex::new(VecDeque::<i16>::with_capacity(8192)));
 
         while !net.stop_flag.load(Ordering::Relaxed) {
             if audio.refresh_requested.swap(false, Ordering::Relaxed) {
@@ -590,15 +617,69 @@ pub fn spawn_audio_routing_supervisor(audio: Arc<SharedAudioState>, net: Arc<Sha
             if cur_gen != applied_gen {
                 applied_gen = cur_gen;
                 let cfg = audio.cfg.lock().unwrap().clone();
+                let tgt_name = cfg.hdmi_target_device.trim().to_string();
 
-                // 1. Rebuild Mic -> Ubuntu if toggled or device changed
-                if cfg.mic_enabled != applied_cfg.mic_enabled || cfg.mic_device != applied_cfg.mic_device {
-                    crate::diag::log("AUDIO", &format!("mic transition enabled={} dev={}", cfg.mic_enabled, cfg.mic_device));
+                // 0. Manage shared HDMI Capture Card Output Stream (feeds Desktop Y-Splitter + Mic mix together!)
+                let need_hdmi_out = !tgt_name.is_empty()
+                    && (cfg.splitter_enabled || (cfg.mic_enabled && cfg.route_mic_to_hdmi));
+                let loopback_name = if cfg.splitter_enabled {
+                    find_output_device(&cfg.loopback_device)
+                        .and_then(|d| d.name().ok())
+                        .unwrap_or_default()
+                } else {
+                    String::new()
+                };
+                let feedback_conflict = cfg.splitter_enabled && !tgt_name.is_empty() && tgt_name == loopback_name;
+
+                if !need_hdmi_out || feedback_conflict || hdmi_out_dev_name != tgt_name {
+                    hdmi_out_stream.take();
+                    hdmi_out_dev_name.clear();
+                    desktop_hdmi_ring.lock().unwrap().clear();
+                    mic_hdmi_ring.lock().unwrap().clear();
+                }
+
+                let mut hdmi_out_ready = hdmi_out_stream.is_some();
+                if need_hdmi_out && !feedback_conflict && hdmi_out_stream.is_none() {
+                    if let Some(tgt_dev) = find_output_device(&tgt_name) {
+                        let err_tmp = Arc::new(Mutex::new(String::new()));
+                        match build_ring_playback_stream(
+                            &tgt_dev,
+                            desktop_hdmi_ring.clone(),
+                            mic_hdmi_ring.clone(),
+                            err_tmp,
+                        ) {
+                            Ok(os) => {
+                                hdmi_out_stream = Some(os);
+                                hdmi_out_dev_name = tgt_name.clone();
+                                hdmi_out_ready = true;
+                            }
+                            Err(e) => {
+                                *audio.splitter_error.lock().unwrap() = e;
+                            }
+                        }
+                    } else {
+                        *audio.splitter_error.lock().unwrap() = format!("Capture audio output device not found: {}", tgt_name);
+                    }
+                }
+
+                // 1. Rebuild Mic stream if toggled or routing/device changed
+                if cfg.mic_enabled != applied_cfg.mic_enabled
+                    || cfg.mic_device != applied_cfg.mic_device
+                    || cfg.route_mic_to_hdmi != applied_cfg.route_mic_to_hdmi
+                    || cfg.send_mic_to_ubuntu != applied_cfg.send_mic_to_ubuntu
+                    || cfg.hdmi_target_device != applied_cfg.hdmi_target_device
+                {
+                    crate::diag::log("AUDIO", &format!("mic transition enabled={} hdmi={} lan={} dev={}", cfg.mic_enabled, cfg.route_mic_to_hdmi, cfg.send_mic_to_ubuntu, cfg.mic_device));
                     mic_stream.take();
+                    mic_hdmi_ring.lock().unwrap().clear();
                     if let Some(st) = mic_ws_stop.take() {
                         st.store(true, Ordering::Relaxed);
                     }
+                    if let Some(st) = mic_meter_stop.take() {
+                        st.store(true, Ordering::Relaxed);
+                    }
                     audio.mic_active.store(false, Ordering::Relaxed);
+                    audio.mic_hdmi_active.store(false, Ordering::Relaxed);
                     audio.mic_ws_connected.store(false, Ordering::Relaxed);
                     *audio.mic_rms_db.lock().unwrap() = -90.0;
                     *audio.mic_error.lock().unwrap() = String::new();
@@ -609,14 +690,32 @@ pub fn spawn_audio_routing_supervisor(audio: Arc<SharedAudioState>, net: Arc<Sha
                                 Ok(def) => {
                                     let fmt = def.sample_format();
                                     let scfg: StreamConfig = def.into();
-                                    let (tx, rx) = mpsc::sync_channel::<Vec<u8>>(64);
-                                    let ws_stop = Arc::new(AtomicBool::new(false));
                                     let ws_conn = Arc::new(AtomicBool::new(false));
-                                    let audio_ref = audio.clone();
+                                    let ws_tx = if cfg.send_mic_to_ubuntu {
+                                        let (tx, rx) = mpsc::sync_channel::<Vec<u8>>(64);
+                                        let ws_stop = Arc::new(AtomicBool::new(false));
+                                        spawn_ws_audio_sender(
+                                            net.clone(),
+                                            "mic",
+                                            ws_conn.clone(),
+                                            rx,
+                                            ws_stop.clone(),
+                                        );
+                                        mic_ws_stop = Some(ws_stop);
+                                        Some(tx)
+                                    } else {
+                                        None
+                                    };
+
+                                    let to_hdmi = cfg.route_mic_to_hdmi && hdmi_out_ready;
+                                    if cfg.route_mic_to_hdmi && tgt_name.is_empty() && !cfg.send_mic_to_ubuntu {
+                                        *audio.mic_error.lock().unwrap() =
+                                            "Select your Capture Card HDMI Output device below (or enable LAN Mic forwarding).".into();
+                                    }
+                                    let mic_ring_opt = if to_hdmi { Some(mic_hdmi_ring.clone()) } else { None };
                                     let rms_tmp = Arc::new(Mutex::new(-90.0_f32));
                                     let err_tmp = Arc::new(Mutex::new(String::new()));
 
-                                    // Lock-free atomic gain/mute/pre-gain noise-gate inside real-time WASAPI audio callback
                                     let gain_audio = audio.clone();
                                     let gain_fn = Arc::new(move |raw_db: f32| {
                                         if gain_audio.mic_muted_atomic.load(Ordering::Relaxed) {
@@ -635,24 +734,19 @@ pub fn spawn_audio_routing_supervisor(audio: Arc<SharedAudioState>, net: Arc<Sha
                                         fmt,
                                         gain_fn,
                                         rms_tmp.clone(),
-                                        Some(tx),
-                                        None,
+                                        ws_tx,
+                                        mic_ring_opt,
                                         err_tmp.clone(),
                                     ) {
                                         Ok(stream) => {
                                             mic_stream = Some(stream);
-                                            mic_ws_stop = Some(ws_stop.clone());
                                             audio.mic_active.store(true, Ordering::Relaxed);
-                                            spawn_ws_audio_sender(
-                                                net.clone(),
-                                                "mic",
-                                                ws_conn.clone(),
-                                                rx,
-                                                ws_stop.clone(),
-                                            );
-                                            // Sync meters & ws status from temp holders while alive
+                                            audio.mic_hdmi_active.store(to_hdmi, Ordering::Relaxed);
+                                            let mstop = Arc::new(AtomicBool::new(false));
+                                            mic_meter_stop = Some(mstop.clone());
+                                            let audio_ref = audio.clone();
                                             thread::spawn(move || {
-                                                while !ws_stop.load(Ordering::Relaxed) {
+                                                while !mstop.load(Ordering::Relaxed) {
                                                     *audio_ref.mic_rms_db.lock().unwrap() = *rms_tmp.lock().unwrap();
                                                     audio_ref.mic_ws_connected.store(ws_conn.load(Ordering::Relaxed), Ordering::Relaxed);
                                                     let err = err_tmp.lock().unwrap().clone();
@@ -682,7 +776,7 @@ pub fn spawn_audio_routing_supervisor(audio: Arc<SharedAudioState>, net: Arc<Sha
                 {
                     crate::diag::log("AUDIO", &format!("splitter transition enabled={} src={} tgt={}", cfg.splitter_enabled, cfg.loopback_device, cfg.hdmi_target_device));
                     split_in_stream.take();
-                    split_out_stream.take();
+                    desktop_hdmi_ring.lock().unwrap().clear();
                     if let Some(st) = split_ws_stop.take() {
                         st.store(true, Ordering::Relaxed);
                     }
@@ -692,104 +786,82 @@ pub fn spawn_audio_routing_supervisor(audio: Arc<SharedAudioState>, net: Arc<Sha
                     audio.splitter_active.store(false, Ordering::Relaxed);
                     audio.desktop_ws_connected.store(false, Ordering::Relaxed);
                     *audio.desktop_rms_db.lock().unwrap() = -90.0;
-                    *audio.splitter_error.lock().unwrap() = String::new();
+                    if !feedback_conflict {
+                        *audio.splitter_error.lock().unwrap() = String::new();
+                    }
 
                     if cfg.splitter_enabled {
                         if let Some(src_dev) = find_output_device(&cfg.loopback_device) {
-                            let src_name = src_dev.name().unwrap_or_default();
-                            let tgt_name = cfg.hdmi_target_device.trim().to_string();
-                            if !tgt_name.is_empty() && tgt_name == src_name {
+                            if feedback_conflict {
                                 *audio.splitter_error.lock().unwrap() =
-                                    "HDMI copy target cannot be the same device you listen on (would feedback)".into();
+                                    "Capture Card output cannot be the same device you listen on (would feedback)".into();
                             } else {
-                                // Use output device's shared-mode mix config for WASAPI loopback
                                 let def_cfg = src_dev.default_output_config().or_else(|_| src_dev.default_input_config());
                                 match def_cfg {
                                     Ok(def) => {
                                         let fmt = def.sample_format();
                                         let scfg: StreamConfig = def.into();
-                                        let local_ring = if !tgt_name.is_empty() {
-                                            Some(Arc::new(Mutex::new(VecDeque::<i16>::with_capacity(8192))))
+                                        let err_tmp = Arc::new(Mutex::new(String::new()));
+                                        let local_ring = if !tgt_name.is_empty() && hdmi_out_ready {
+                                            Some(desktop_hdmi_ring.clone())
                                         } else {
                                             None
                                         };
-                                        let err_tmp = Arc::new(Mutex::new(String::new()));
-
-                                        // Optional secondary Windows playback output (e.g., HDMI Capture Audio)
-                                        let mut out_ok = true;
-                                        if let Some(ref ring) = local_ring {
-                                            if let Some(tgt_dev) = find_output_device(&tgt_name) {
-                                                match build_ring_playback_stream(&tgt_dev, ring.clone(), err_tmp.clone()) {
-                                                    Ok(os) => split_out_stream = Some(os),
-                                                    Err(e) => {
-                                                        *audio.splitter_error.lock().unwrap() = e;
-                                                        out_ok = false;
-                                                    }
+                                        let ws_tx = if cfg.send_desktop_to_ubuntu {
+                                            let (tx, rx) = mpsc::sync_channel::<Vec<u8>>(64);
+                                            let ws_stop = Arc::new(AtomicBool::new(false));
+                                            let ws_conn = Arc::new(AtomicBool::new(false));
+                                            spawn_ws_audio_sender(net.clone(), "desktop", ws_conn.clone(), rx, ws_stop.clone());
+                                            split_ws_stop = Some(ws_stop.clone());
+                                            let a_ref = audio.clone();
+                                            let c_ref = ws_conn;
+                                            let s_ref = ws_stop;
+                                            thread::spawn(move || {
+                                                while !s_ref.load(Ordering::Relaxed) {
+                                                    a_ref.desktop_ws_connected.store(c_ref.load(Ordering::Relaxed), Ordering::Relaxed);
+                                                    thread::sleep(Duration::from_millis(100));
                                                 }
-                                            } else {
-                                                *audio.splitter_error.lock().unwrap() = format!("Device not found: {}", tgt_name);
-                                                out_ok = false;
-                                            }
-                                        }
+                                            });
+                                            Some(tx)
+                                        } else {
+                                            None
+                                        };
 
-                                        if out_ok {
-                                            let ws_tx = if cfg.send_desktop_to_ubuntu {
-                                                let (tx, rx) = mpsc::sync_channel::<Vec<u8>>(64);
-                                                let ws_stop = Arc::new(AtomicBool::new(false));
-                                                let ws_conn = Arc::new(AtomicBool::new(false));
-                                                spawn_ws_audio_sender(net.clone(), "desktop", ws_conn.clone(), rx, ws_stop.clone());
-                                                split_ws_stop = Some(ws_stop.clone());
+                                        let gain_audio = audio.clone();
+                                        let gain_fn = Arc::new(move |_raw_db: f32| {
+                                            gain_audio.splitter_gain_x1000.load(Ordering::Relaxed) as f32 / 1000.0
+                                        });
+                                        let rms_tmp = Arc::new(Mutex::new(-90.0_f32));
+
+                                        match build_pcm_capture_stream(
+                                            &src_dev,
+                                            &scfg,
+                                            fmt,
+                                            gain_fn,
+                                            rms_tmp.clone(),
+                                            ws_tx,
+                                            local_ring,
+                                            err_tmp.clone(),
+                                        ) {
+                                            Ok(is) => {
+                                                split_in_stream = Some(is);
+                                                audio.splitter_active.store(true, Ordering::Relaxed);
+                                                let mstop = Arc::new(AtomicBool::new(false));
+                                                split_meter_stop = Some(mstop.clone());
                                                 let a_ref = audio.clone();
-                                                let c_ref = ws_conn;
-                                                let s_ref = ws_stop;
                                                 thread::spawn(move || {
-                                                    while !s_ref.load(Ordering::Relaxed) {
-                                                        a_ref.desktop_ws_connected.store(c_ref.load(Ordering::Relaxed), Ordering::Relaxed);
-                                                        thread::sleep(Duration::from_millis(100));
+                                                    while !mstop.load(Ordering::Relaxed) {
+                                                        *a_ref.desktop_rms_db.lock().unwrap() = *rms_tmp.lock().unwrap();
+                                                        let err = err_tmp.lock().unwrap().clone();
+                                                        if !err.is_empty() {
+                                                            *a_ref.splitter_error.lock().unwrap() = err;
+                                                        }
+                                                        thread::sleep(Duration::from_millis(60));
                                                     }
                                                 });
-                                                Some(tx)
-                                            } else {
-                                                None
-                                            };
-
-                                            let gain_audio = audio.clone();
-                                            let gain_fn = Arc::new(move |_raw_db: f32| {
-                                                gain_audio.splitter_gain_x1000.load(Ordering::Relaxed) as f32 / 1000.0
-                                            });
-                                            let rms_tmp = Arc::new(Mutex::new(-90.0_f32));
-
-                                            match build_pcm_capture_stream(
-                                                &src_dev,
-                                                &scfg,
-                                                fmt,
-                                                gain_fn,
-                                                rms_tmp.clone(),
-                                                ws_tx,
-                                                local_ring,
-                                                err_tmp.clone(),
-                                            ) {
-                                                Ok(is) => {
-                                                    split_in_stream = Some(is);
-                                                    audio.splitter_active.store(true, Ordering::Relaxed);
-                                                    let mstop = Arc::new(AtomicBool::new(false));
-                                                    split_meter_stop = Some(mstop.clone());
-                                                    let a_ref = audio.clone();
-                                                    thread::spawn(move || {
-                                                        while !mstop.load(Ordering::Relaxed) {
-                                                            *a_ref.desktop_rms_db.lock().unwrap() = *rms_tmp.lock().unwrap();
-                                                            let err = err_tmp.lock().unwrap().clone();
-                                                            if !err.is_empty() {
-                                                                *a_ref.splitter_error.lock().unwrap() = err;
-                                                            }
-                                                            thread::sleep(Duration::from_millis(60));
-                                                        }
-                                                    });
-                                                }
-                                                Err(e) => {
-                                                    split_out_stream.take();
-                                                    *audio.splitter_error.lock().unwrap() = e;
-                                                }
+                                            }
+                                            Err(e) => {
+                                                *audio.splitter_error.lock().unwrap() = e;
                                             }
                                         }
                                     }

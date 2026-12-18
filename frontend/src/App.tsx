@@ -736,7 +736,7 @@ function StudioApp() {
             </span>
           )}
           <span className="font-semibold text-[#cbd2de]">FrameLink</span>
-          <span className="font-mono">v{local?.app_version || "1.2.1"}</span>
+          <span className="font-mono">v{local?.app_version || "1.3.0"}</span>
         </div>
       </nav>
 
@@ -1237,13 +1237,41 @@ function StudioApp() {
                 onVol: (v: number) => updateAudio({ master_volume: v }),
               },
               {
-                label: `Windows Mic${status?.audio.mic_connected ? " ●" : ""}`,
-                muted: Boolean(config?.audio.mic_muted),
-                vol: config?.audio.mic_volume ?? 1,
-                dbL: status?.audio.mic_rms_l_db ?? -90,
-                dbR: status?.audio.mic_rms_r_db ?? -90,
-                onMute: () => updateAudio({ mic_muted: !config?.audio.mic_muted }),
-                onVol: (v: number) => updateAudio({ mic_volume: v }),
+                label:
+                  desktop && local?.audio.cfg.route_mic_to_hdmi
+                    ? `Windows Mic → Capture${local.audio.mic_hdmi_active ? " ●" : ""}`
+                    : `Windows Mic${status?.audio.mic_connected ? " ●" : ""}`,
+                muted:
+                  desktop && local?.audio.cfg.route_mic_to_hdmi
+                    ? Boolean(local.audio.cfg.mic_muted)
+                    : Boolean(config?.audio.mic_muted),
+                vol:
+                  desktop && local?.audio.cfg.route_mic_to_hdmi
+                    ? local.audio.cfg.mic_gain
+                    : config?.audio.mic_volume ?? 1,
+                maxVol: desktop && local?.audio.cfg.route_mic_to_hdmi ? 4 : 2,
+                dbL:
+                  desktop && local?.audio.cfg.route_mic_to_hdmi
+                    ? local.audio.mic_rms_db
+                    : status?.audio.mic_rms_l_db ?? -90,
+                dbR:
+                  desktop && local?.audio.cfg.route_mic_to_hdmi
+                    ? local.audio.mic_rms_db
+                    : status?.audio.mic_rms_r_db ?? -90,
+                onMute: () => {
+                  if (desktop && local?.audio.cfg.route_mic_to_hdmi) {
+                    localApi.setAudio({ mic_muted: !local.audio.cfg.mic_muted }).catch(() => {});
+                  } else {
+                    updateAudio({ mic_muted: !config?.audio.mic_muted });
+                  }
+                },
+                onVol: (v: number) => {
+                  if (desktop && local?.audio.cfg.route_mic_to_hdmi) {
+                    localApi.setAudio({ mic_gain: v }).catch(() => {});
+                  } else {
+                    updateAudio({ mic_volume: v });
+                  }
+                },
               },
               {
                 label: `Desktop Bridge${status?.audio.desktop_connected ? " ●" : ""}`,
@@ -1271,7 +1299,7 @@ function StudioApp() {
                     </button>
                   </div>
                 </div>
-                <input type="range" min={0} max={2} step={0.05} value={ch.vol} onChange={(e) => ch.onVol(Number(e.target.value))} className="w-full" />
+                <input type="range" min={0} max={(ch as { maxVol?: number }).maxVol ?? 2} step={0.05} value={ch.vol} onChange={(e) => ch.onVol(Number(e.target.value))} className="w-full" />
                 <div className="space-y-0.5">
                   {[ch.dbL, ch.dbR].map((db, idx) => (
                     <div key={idx} className="h-1 bg-[#111317] overflow-hidden">
@@ -1461,8 +1489,10 @@ function StudioApp() {
 
       {showRecordings && (
         <RecordingsModal
+          desktop={desktop}
           recordings={recordings}
           compression={status?.compression}
+          media={local?.media}
           storage={storage}
           onRefresh={reloadAll}
           onToast={showToast}

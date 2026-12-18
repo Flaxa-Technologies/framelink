@@ -13,6 +13,9 @@ use crate::client::SharedNetState;
 use crate::hotkeys::{
     default_shortcuts, save_client_prefs, ClientPrefs, HotkeyBindings, KeyCombo, ShortcutAction,
 };
+use crate::local_media::{
+    spawn_install_windows_ffmpeg, spawn_local_compress, spawn_resumable_download, LocalMediaState,
+};
 use crate::ubuntu_setup::{
     spawn_ssh_install_server, spawn_ssh_scan_devices, spawn_test_existing_server, UbuntuSetupState,
 };
@@ -59,6 +62,7 @@ pub struct AppRuntime {
     pub hotkeys_paused: Arc<AtomicBool>,
     pub updater: Arc<Mutex<UpdateState>>,
     pub ubuntu: Arc<Mutex<UbuntuSetupState>>,
+    pub media: Arc<LocalMediaState>,
     pub hud: Mutex<HudState>,
     pub toast: Mutex<(u64, String)>,
     pub proxy: EventLoopProxy<AppEvent>,
@@ -77,6 +81,8 @@ impl AppRuntime {
         {
             let acfg = self.audio.cfg.lock().unwrap();
             p.mic_device = acfg.mic_device.clone();
+            p.route_mic_to_hdmi = acfg.route_mic_to_hdmi;
+            p.send_mic_to_ubuntu = acfg.send_mic_to_ubuntu;
             p.loopback_device = acfg.loopback_device.clone();
             p.hdmi_target_device = acfg.hdmi_target_device.clone();
             p.send_desktop_to_ubuntu = acfg.send_desktop_to_ubuntu;
@@ -202,6 +208,8 @@ impl AppRuntime {
                     "mic_gain": acfg.mic_gain,
                     "mic_muted": acfg.mic_muted,
                     "mic_noise_gate_db": acfg.mic_noise_gate_db,
+                    "route_mic_to_hdmi": acfg.route_mic_to_hdmi,
+                    "send_mic_to_ubuntu": acfg.send_mic_to_ubuntu,
                     "splitter_enabled": acfg.splitter_enabled,
                     "loopback_device": acfg.loopback_device,
                     "hdmi_target_device": acfg.hdmi_target_device,
@@ -209,6 +217,7 @@ impl AppRuntime {
                     "splitter_gain": acfg.splitter_gain,
                 },
                 "mic_active": self.audio.mic_active.load(Ordering::Relaxed),
+                "mic_hdmi_active": self.audio.mic_hdmi_active.load(Ordering::Relaxed),
                 "mic_ws_connected": self.audio.mic_ws_connected.load(Ordering::Relaxed),
                 "mic_rms_db": mic_rms,
                 "mic_error": mic_err,
@@ -229,6 +238,7 @@ impl AppRuntime {
                 "available": avail_json,
             },
             "ubuntu_setup": ubu,
+            "media": self.media.to_json(),
             "hotkeys": {
                 "actions": actions_json,
                 "scenes": scenes_map,
@@ -284,6 +294,8 @@ pub fn start_local_ipc_server(rt: Arc<AppRuntime>) -> u16 {
                             if let Some(v) = body_json["mic_gain"].as_f64() { c.mic_gain = (v as f32).clamp(0.0, 4.0); }
                             if let Some(v) = body_json["mic_muted"].as_bool() { c.mic_muted = v; }
                             if let Some(v) = body_json["mic_noise_gate_db"].as_f64() { c.mic_noise_gate_db = (v as f32).clamp(-90.0, -15.0); }
+                            if let Some(v) = body_json["route_mic_to_hdmi"].as_bool() { c.route_mic_to_hdmi = v; }
+                            if let Some(v) = body_json["send_mic_to_ubuntu"].as_bool() { c.send_mic_to_ubuntu = v; }
                             if let Some(v) = body_json["splitter_enabled"].as_bool() { c.splitter_enabled = v; }
                             if let Some(v) = body_json["loopback_device"].as_str() { c.loopback_device = v.to_string(); }
                             if let Some(v) = body_json["hdmi_target_device"].as_str() { c.hdmi_target_device = v.to_string(); }
@@ -431,6 +443,99 @@ pub fn start_local_ipc_server(rt: Arc<AppRuntime>) -> u16 {
                             video,
                             audio,
                         );
+                        write_json(&mut s, 200, &json!({ "ok": true }));
+                    }
+                    ("POST", "/local/media/pick-dir") => {
+                        if let Some(dir) = rfd::FileDialog::new().pick_folder() {
+                            let s_dir = dir.to_string_lossy().to_string();
+                            *rt_c.media.download_dir.lock().unwrap() = s_dir.clone();
+                            write_json(&mut s, 200, &json!({ "dir": s_dir }));
+                        } else {
+                            write_json(&mut s, 200, &json!({ "dir": Value::Null }));
+                        }
+                    }
+                    ("POST", "/local/media/pick-file") => {
+                        let picked = rfd::FileDialog::new()
+                            .add_filter("Video Files", &["mkv", "mp4", "mov", "avi", "ts", "webm"])
+                            .pick_file()
+                            .map(|p| p.to_string_lossy().to_string());
+                        write_json(&mut s, 200, &json!({ "path": picked }));
+                    }
+                    ("POST", "/local/media/download") => {
+                        let filename = body_json["filename"].as_str().unwrap_or("").to_string();
+                        let auto_compress = body_json["auto_compress"].as_bool().unwrap_or(false);
+                        let encoder = body_json["encoder"].as_str().unwrap_or("auto").to_string();
+                        let crf = body_json["crf"].as_u64().unwrap_or(21) as u32;
+                        let container = body_json["container"].as_str().unwrap_or("mp4").to_string();
+                        let delete_raw = body_json["delete_raw"].as_bool().unwrap_or(false);
+                        spawn_resumable_download(
+                            rt_c.media.clone(),
+                            rt_c.net.clone(),
+                            filename,
+                            auto_compress,
+                            encoder,
+                            crf,
+                            container,
+                            delete_raw,
+                        );
+                        write_json(&mut s, 200, &json!({ "ok": true }));
+                    }
+                    ("POST", "/local/media/download/cancel") => {
+                        rt_c.media.download_cancel.store(true, Ordering::Relaxed);
+                        write_json(&mut s, 200, &json!({ "ok": true }));
+                    }
+                    ("POST", "/local/media/compress") => {
+                        let source_path = body_json["source_path"].as_str().unwrap_or("").to_string();
+                        let encoder = body_json["encoder"].as_str().unwrap_or("auto").to_string();
+                        let crf = body_json["crf"].as_u64().unwrap_or(21) as u32;
+                        let container = body_json["container"].as_str().unwrap_or("mp4").to_string();
+                        let delete_raw = body_json["delete_raw"].as_bool().unwrap_or(false);
+                        spawn_local_compress(
+                            rt_c.media.clone(),
+                            source_path,
+                            encoder,
+                            crf,
+                            container,
+                            delete_raw,
+                        );
+                        write_json(&mut s, 200, &json!({ "ok": true }));
+                    }
+                    ("POST", "/local/media/compress/cancel") => {
+                        rt_c.media.compress_cancel.store(true, Ordering::Relaxed);
+                        write_json(&mut s, 200, &json!({ "ok": true }));
+                    }
+                    ("POST", "/local/media/install-ffmpeg") => {
+                        spawn_install_windows_ffmpeg(rt_c.media.clone());
+                        write_json(&mut s, 200, &json!({ "ok": true }));
+                    }
+                    ("POST", "/local/media/delete-file") => {
+                        let p = body_json["path"].as_str().unwrap_or("");
+                        if !p.is_empty() {
+                            let _ = std::fs::remove_file(p);
+                            let mut cp = rt_c.media.compress.lock().unwrap();
+                            if cp.last_completed_source.as_deref() == Some(p) {
+                                cp.last_completed_source = None;
+                            }
+                        }
+                        write_json(&mut s, 200, &json!({ "ok": true }));
+                    }
+                    ("POST", "/local/media/open-folder") => {
+                        let path = body_json["path"]
+                            .as_str()
+                            .filter(|s| !s.is_empty())
+                            .map(|s| s.to_string())
+                            .unwrap_or_else(|| rt_c.media.download_dir.lock().unwrap().clone());
+                        #[cfg(windows)]
+                        {
+                            let p = std::path::Path::new(&path);
+                            if p.is_file() {
+                                let _ = std::process::Command::new("explorer")
+                                    .args(["/select,", &path])
+                                    .spawn();
+                            } else {
+                                let _ = std::process::Command::new("explorer").arg(&path).spawn();
+                            }
+                        }
                         write_json(&mut s, 200, &json!({ "ok": true }));
                     }
                     _ => {

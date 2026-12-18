@@ -1,6 +1,6 @@
 import React from "react";
-import { Headphones, Mic, RefreshCw, Volume2, X } from "lucide-react";
-import { api, localApi, type LocalAudioState } from "../api";
+import { Headphones, Mic, MicOff, RefreshCw, Volume2, X } from "lucide-react";
+import { localApi, type LocalAudioState } from "../api";
 
 interface Props {
   audio: LocalAudioState;
@@ -14,211 +14,86 @@ function dbPct(db: number): number {
 
 export const AudioRouterModal: React.FC<Props> = ({ audio, onToast, onClose }) => {
   const { cfg } = audio;
-
-  const patch = async (p: Record<string, unknown>) => {
-    try {
-      await localApi.setAudio(p);
-      if ("mic_enabled" in p) {
-        await api.putConfig({ audio: { mic_enabled: Boolean(p.mic_enabled) } }).catch(() => {});
-      }
-      if ("splitter_enabled" in p || "send_desktop_to_ubuntu" in p) {
-        const split = "splitter_enabled" in p ? Boolean(p.splitter_enabled) : cfg.splitter_enabled;
-        const lan = "send_desktop_to_ubuntu" in p ? Boolean(p.send_desktop_to_ubuntu) : cfg.send_desktop_to_ubuntu;
-        await api.putConfig({ audio: { desktop_bridge_enabled: split && lan } }).catch(() => {});
-      }
-    } catch (err) {
-      onToast(`Audio error: ${(err as Error).message}`);
-    }
-  };
+  const setCfg = (patch: Record<string, unknown>) => localApi.setAudio(patch).catch(() => {});
 
   return (
-    <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4">
-      <div className="w-full max-w-2xl studio-panel border rounded-2xl shadow-2xl overflow-hidden flex flex-col max-h-[88vh]">
-        <div className="h-12 px-5 border-b border-white/[0.07] flex items-center justify-between">
-          <div className="flex items-center gap-2.5">
-            <Headphones className="w-4 h-4 text-sky-400" />
-            <h2 className="text-sm font-semibold">Windows Audio Router — Mic &amp; Desktop Y-Splitter</h2>
+    <div
+      onContextMenu={(e) => e.preventDefault()}
+      className="fixed inset-0 z-50 bg-black/70 flex items-center justify-center p-4"
+    >
+      <div className="w-full max-w-2xl max-h-[88vh] studio-panel border rounded-[4px] shadow-2xl flex flex-col overflow-hidden text-[12px]">
+        <div className="h-9 px-3 bg-[#2a2e36] border-b border-[#14161a] flex items-center justify-between shrink-0">
+          <div className="flex items-center gap-2 font-semibold text-[#e2e5eb]">
+            <Headphones className="w-4 h-4 text-[#60a5fa]" />
+            <span>Windows Audio Router (Mic + Desktop Y-Splitter)</span>
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-1.5">
             <button
-              onClick={() => localApi.refreshAudio().then(() => onToast("Windows audio devices refreshed"))}
-              className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-white/[0.05] hover:bg-white/[0.1] border border-white/[0.08] text-xs text-slate-200"
+              onClick={() => localApi.refreshAudio().then(() => onToast("Refreshed Windows WASAPI devices"))}
+              className="flex items-center gap-1 px-2 py-0.5 app-btn text-[11px]"
             >
-              <RefreshCw className="w-3.5 h-3.5" /> Refresh Devices
+              <RefreshCw className="w-3 h-3" /> Refresh Devices
             </button>
-            <button onClick={onClose} className="p-1.5 rounded-lg hover:bg-white/[0.08] text-slate-400">
+            <button onClick={onClose} className="p-1 rounded-[2px] hover:bg-[#383e4b] text-[#9aa1ae]">
               <X className="w-4 h-4" />
             </button>
           </div>
         </div>
 
-        <div className="p-5 space-y-4 overflow-y-auto text-xs">
-          {/* Section 1: Windows Mic -> Ubuntu */}
-          <div className="p-4 rounded-xl studio-card space-y-3">
+        <div className="flex-1 overflow-y-auto p-4 space-y-3.5 text-xs">
+          {/* 1. Shared Capture Card HDMI Output Target */}
+          <div className="p-3.5 rounded-[3px] studio-card space-y-2.5">
             <div className="flex items-center justify-between">
-              <div className="flex items-center gap-2">
-                <Mic className="w-4 h-4 text-sky-400" />
-                <span className="font-semibold text-sm text-white">Windows Microphone → Ubuntu Server</span>
+              <div className="font-semibold text-[#e2e5eb] flex items-center gap-1.5">
+                <Volume2 className="w-4 h-4 text-[#60a5fa]" />
+                <span>Desktop Audio Y-Splitter (Keep Headphones + Feed Capture Card)</span>
               </div>
               <span
-                className={`px-2 py-0.5 rounded-full text-[10px] font-semibold ${
-                  audio.mic_active && audio.mic_ws_connected
-                    ? "bg-emerald-500/20 text-emerald-300 border border-emerald-400/40"
-                    : "bg-white/[0.06] text-slate-400"
-                }`}
-              >
-                {audio.mic_active && audio.mic_ws_connected ? "STREAMING" : "OFF"}
-              </span>
-            </div>
-
-            <div className="flex items-center gap-5">
-              <label className="flex items-center gap-2 cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={cfg.mic_enabled}
-                  onChange={(e) => patch({ mic_enabled: e.target.checked })}
-                  className="w-4 h-4 accent-sky-400 rounded"
-                />
-                <span className="font-medium text-slate-200">Enable Mic Forwarding</span>
-              </label>
-              <label className="flex items-center gap-2 cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={cfg.mic_muted}
-                  onChange={(e) => patch({ mic_muted: e.target.checked })}
-                  className="w-4 h-4 accent-rose-400 rounded"
-                />
-                <span className="text-slate-300">Mute Mic</span>
-              </label>
-            </div>
-
-            <div>
-              <label className="block text-[11px] text-slate-400 mb-1">Microphone Device</label>
-              <select
-                value={cfg.mic_device}
-                onChange={(e) => patch({ mic_device: e.target.value })}
-                className="w-full studio-input px-3 py-2 text-xs"
-              >
-                <option value="">Default Windows Microphone</option>
-                {audio.input_devices.map((d) => (
-                  <option key={d} value={d}>{d}</option>
-                ))}
-              </select>
-            </div>
-
-            <div className="grid grid-cols-2 gap-4">
-              <div>
-                <div className="flex justify-between text-[11px] text-slate-400 mb-1">
-                  <span>Mic Gain</span>
-                  <span className="font-mono text-sky-300">{cfg.mic_gain.toFixed(2)}×</span>
-                </div>
-                <input
-                  type="range"
-                  min={0}
-                  max={2.5}
-                  step={0.05}
-                  value={cfg.mic_gain}
-                  onChange={(e) => patch({ mic_gain: Number(e.target.value) })}
-                  className="w-full"
-                />
-              </div>
-              <div>
-                <div className="flex justify-between text-[11px] text-slate-400 mb-1">
-                  <span>Noise Gate</span>
-                  <span className="font-mono text-sky-300">
-                    {cfg.mic_noise_gate_db <= -88 ? "OFF" : `${cfg.mic_noise_gate_db.toFixed(0)} dB`}
-                  </span>
-                </div>
-                <input
-                  type="range"
-                  min={-90}
-                  max={-20}
-                  step={1}
-                  value={cfg.mic_noise_gate_db}
-                  onChange={(e) => patch({ mic_noise_gate_db: Number(e.target.value) })}
-                  className="w-full"
-                />
-              </div>
-            </div>
-
-            <div className="space-y-1">
-              <div className="flex justify-between text-[10px] font-mono text-slate-400">
-                <span>MIC LEVEL</span>
-                <span>{audio.mic_rms_db.toFixed(1)} dB</span>
-              </div>
-              <div className="h-2 rounded-full bg-black/50 overflow-hidden">
-                <div
-                  className="h-full bg-gradient-to-r from-emerald-500 via-sky-400 to-amber-400 transition-all duration-75"
-                  style={{ width: `${cfg.mic_muted ? 0 : dbPct(audio.mic_rms_db)}%` }}
-                />
-              </div>
-            </div>
-            {audio.mic_error && <div className="text-rose-400 text-[11px]">{audio.mic_error}</div>}
-          </div>
-
-          {/* Section 2: Desktop Audio Y-Splitter */}
-          <div className="p-4 rounded-xl studio-card space-y-3">
-            <div className="flex items-center justify-between">
-              <div className="flex items-center gap-2">
-                <Volume2 className="w-4 h-4 text-emerald-400" />
-                <span className="font-semibold text-sm text-white">Desktop Audio Y-Splitter (Headphones + Capture)</span>
-              </div>
-              <span
-                className={`px-2 py-0.5 rounded-full text-[10px] font-semibold ${
+                className={`text-[10px] font-mono px-2 py-0.5 rounded-[2px] border ${
                   audio.splitter_active
-                    ? "bg-emerald-500/20 text-emerald-300 border border-emerald-400/40"
-                    : "bg-white/[0.06] text-slate-400"
+                    ? "bg-[#14532d]/40 border-[#22c55e]/60 text-[#86efac]"
+                    : "bg-[#14161b] border-[#323742] text-[#8d96a6]"
                 }`}
               >
-                {audio.splitter_active ? "ACTIVE" : "OFF"}
+                {audio.splitter_active ? "SPLITTER ACTIVE" : "OFF"}
               </span>
             </div>
 
-            <p className="text-[11px] text-slate-400 leading-relaxed">
-              Keep your headphones/speakers as your default Windows output while cloning desktop audio via WASAPI Loopback to your HDMI capture audio device and/or directly over LAN to Ubuntu.
+            <p className="text-[11px] text-[#9aa1ae]">
+              Keep your headphones/speakers as Windows default output while cloning desktop audio (and optionally mixing your Windows Mic below!) directly into your Capture Card HDMI audio device with zero Ethernet jitter.
             </p>
 
-            <div className="flex flex-wrap items-center gap-5">
-              <label className="flex items-center gap-2 cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={cfg.splitter_enabled}
-                  onChange={(e) => patch({ splitter_enabled: e.target.checked })}
-                  className="w-4 h-4 accent-emerald-400 rounded"
-                />
-                <span className="font-medium text-slate-200">Enable Desktop Y-Splitter</span>
-              </label>
-              <label className="flex items-center gap-2 cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={cfg.send_desktop_to_ubuntu}
-                  onChange={(e) => patch({ send_desktop_to_ubuntu: e.target.checked })}
-                  className="w-4 h-4 accent-sky-400 rounded"
-                />
-                <span className="text-slate-300">Also Send Direct LAN Copy to Ubuntu</span>
-              </label>
-            </div>
+            <label className="flex items-center gap-2 cursor-pointer text-[#e2e5eb] font-medium">
+              <input
+                type="checkbox"
+                checked={cfg.splitter_enabled}
+                onChange={(e) => setCfg({ splitter_enabled: e.target.checked })}
+                className="w-3.5 h-3.5 accent-[#3b82f6]"
+              />
+              <span>Enable Desktop Audio Y-Splitter</span>
+            </label>
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
               <div>
-                <label className="block text-[11px] text-slate-400 mb-1">Listen Device (Your Headphones)</label>
+                <label className="block text-[#9aa1ae] mb-1 text-[11px]">Listen Device (Your Headphones / Speakers)</label>
                 <select
                   value={cfg.loopback_device}
-                  onChange={(e) => patch({ loopback_device: e.target.value })}
-                  className="w-full studio-input px-3 py-2 text-xs"
+                  onChange={(e) => setCfg({ loopback_device: e.target.value })}
+                  className="w-full studio-input px-2 py-1.5 text-[11px]"
                 >
-                  <option value="">Default Windows Playback</option>
+                  <option value="">Default Windows Playback Device</option>
                   {audio.output_devices.map((d) => (
                     <option key={d} value={d}>{d}</option>
                   ))}
                 </select>
               </div>
+
               <div>
-                <label className="block text-[11px] text-slate-400 mb-1">Route Copy → HDMI Capture Device</label>
+                <label className="block text-[#9aa1ae] mb-1 text-[11px]">Capture Card HDMI Audio Target</label>
                 <select
                   value={cfg.hdmi_target_device}
-                  onChange={(e) => patch({ hdmi_target_device: e.target.value })}
-                  className="w-full studio-input px-3 py-2 text-xs"
+                  onChange={(e) => setCfg({ hdmi_target_device: e.target.value })}
+                  className="w-full studio-input px-2 py-1.5 text-[11px]"
                 >
                   <option value="">None (LAN Bridge Only)</option>
                   {audio.output_devices.map((d) => (
@@ -228,35 +103,183 @@ export const AudioRouterModal: React.FC<Props> = ({ audio, onToast, onClose }) =
               </div>
             </div>
 
-            <div>
-              <div className="flex justify-between text-[11px] text-slate-400 mb-1">
-                <span>Desktop Copy Gain</span>
-                <span className="font-mono text-emerald-300">{cfg.splitter_gain.toFixed(2)}×</span>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <label className="flex items-center gap-2 cursor-pointer text-[11px] text-[#cbd2de]">
+                <input
+                  type="checkbox"
+                  checked={cfg.send_desktop_to_ubuntu}
+                  onChange={(e) => setCfg({ send_desktop_to_ubuntu: e.target.checked })}
+                  className="w-3.5 h-3.5 accent-[#3b82f6]"
+                />
+                <span>Also Send Desktop Copy Over LAN to Ubuntu {audio.desktop_ws_connected ? "(LAN Connected)" : ""}</span>
+              </label>
+
+              <div className="flex items-center gap-2 w-48">
+                <span className="text-[11px] text-[#9aa1ae] shrink-0">Desktop: {Math.round(cfg.splitter_gain * 100)}%</span>
+                <input
+                  type="range"
+                  min={0}
+                  max={2}
+                  step={0.05}
+                  value={cfg.splitter_gain}
+                  onChange={(e) => setCfg({ splitter_gain: Number(e.target.value) })}
+                  className="flex-1"
+                />
               </div>
-              <input
-                type="range"
-                min={0}
-                max={2}
-                step={0.05}
-                value={cfg.splitter_gain}
-                onChange={(e) => patch({ splitter_gain: Number(e.target.value) })}
-                className="w-full"
-              />
             </div>
 
             <div className="space-y-1">
-              <div className="flex justify-between text-[10px] font-mono text-slate-400">
-                <span>DESKTOP AUDIO LEVEL</span>
-                <span>{audio.desktop_rms_db.toFixed(1)} dB</span>
+              <div className="flex justify-between text-[10px] font-mono text-[#9aa1ae]">
+                <span>DESKTOP LEVEL</span>
+                <span>{audio.desktop_rms_db.toFixed(0)} dB</span>
               </div>
-              <div className="h-2 rounded-full bg-black/50 overflow-hidden">
+              <div className="h-1.5 bg-[#111317] overflow-hidden">
                 <div
-                  className="h-full bg-gradient-to-r from-emerald-500 via-sky-400 to-amber-400 transition-all duration-75"
+                  className="h-full bg-gradient-to-r from-[#16a34a] via-[#eab308] to-[#dc2626] transition-all duration-75"
                   style={{ width: `${dbPct(audio.desktop_rms_db)}%` }}
                 />
               </div>
             </div>
-            {audio.splitter_error && <div className="text-rose-400 text-[11px]">{audio.splitter_error}</div>}
+
+            {audio.splitter_error && <div className="text-[11px] text-[#f87171]">{audio.splitter_error}</div>}
+          </div>
+
+          {/* 2. Windows Microphone -> Capture Card Y-Splitter &/or LAN */}
+          <div className="p-3.5 rounded-[3px] studio-card space-y-2.5">
+            <div className="flex items-center justify-between gap-2">
+              <div className="font-semibold text-[#e2e5eb] flex items-center gap-1.5">
+                <Mic className="w-4 h-4 text-[#60a5fa]" />
+                <span>Windows Microphone (Mix Into Capture Card &amp;/or LAN)</span>
+              </div>
+              <div className="flex items-center gap-1">
+                {audio.mic_hdmi_active && (
+                  <span className="text-[10px] font-mono px-2 py-0.5 rounded-[2px] bg-[#14532d]/40 border border-[#22c55e]/60 text-[#86efac]">
+                    MIXED → CAPTURE CARD
+                  </span>
+                )}
+                {audio.mic_ws_connected && (
+                  <span className="text-[10px] font-mono px-2 py-0.5 rounded-[2px] bg-[#1e3a8a]/40 border border-[#3b82f6]/60 text-[#93c5fd]">
+                    LAN LIVE
+                  </span>
+                )}
+                {!audio.mic_active && (
+                  <span className="text-[10px] font-mono px-2 py-0.5 rounded-[2px] bg-[#14161b] border border-[#323742] text-[#8d96a6]">
+                    OFF
+                  </span>
+                )}
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-4">
+              <label className="flex items-center gap-2 cursor-pointer text-[#e2e5eb] font-medium">
+                <input
+                  type="checkbox"
+                  checked={cfg.mic_enabled}
+                  onChange={(e) => setCfg({ mic_enabled: e.target.checked })}
+                  className="w-3.5 h-3.5 accent-[#3b82f6]"
+                />
+                <span>Enable Windows Microphone</span>
+              </label>
+              <button
+                onClick={() => setCfg({ mic_muted: !cfg.mic_muted })}
+                className={`flex items-center gap-1 px-2.5 py-1 text-[11px] ${
+                  cfg.mic_muted ? "app-btn-danger" : "app-btn"
+                }`}
+              >
+                {cfg.mic_muted ? <MicOff className="w-3.5 h-3.5" /> : <Mic className="w-3.5 h-3.5" />}
+                {cfg.mic_muted ? "Mic Muted" : "Mute Mic"}
+              </button>
+            </div>
+
+            <div>
+              <label className="block text-[#9aa1ae] mb-1 text-[11px]">Microphone Input Device</label>
+              <select
+                value={cfg.mic_device}
+                onChange={(e) => setCfg({ mic_device: e.target.value })}
+                className="w-full studio-input px-2 py-1.5 text-[11px]"
+              >
+                <option value="">Default Windows Microphone</option>
+                {audio.input_devices.map((d) => (
+                  <option key={d} value={d}>{d}</option>
+                ))}
+              </select>
+            </div>
+
+            {/* Routing checkboxes: Capture Card Y-Splitter (Recommended, zero LAN corruption!) AND/OR LAN */}
+            <div className="p-2.5 rounded-[2px] bg-[#14161b] border border-[#2d323d] space-y-1.5 text-[11px]">
+              <label className="flex items-center gap-2 cursor-pointer text-[#e2e5eb]">
+                <input
+                  type="checkbox"
+                  checked={cfg.route_mic_to_hdmi}
+                  onChange={(e) => setCfg({ route_mic_to_hdmi: e.target.checked })}
+                  className="w-3.5 h-3.5 accent-[#22c55e]"
+                />
+                <span>
+                  <b>Route Mic to Capture Card via Y-Splitter</b>{" "}
+                  <span className="text-[#86efac]">(Recommended — Zero Ethernet corruption, mixes cleanly with Desktop audio!)</span>
+                </span>
+              </label>
+              <label className="flex items-center gap-2 cursor-pointer text-[#cbd2de]">
+                <input
+                  type="checkbox"
+                  checked={cfg.send_mic_to_ubuntu}
+                  onChange={(e) => setCfg({ send_mic_to_ubuntu: e.target.checked })}
+                  className="w-3.5 h-3.5 accent-[#3b82f6]"
+                />
+                <span>Also Send Mic Over Ethernet / LAN to Ubuntu (separate server mixer track)</span>
+              </label>
+            </div>
+
+            <div className="grid grid-cols-2 gap-4">
+              <label className="space-y-1">
+                <div className="flex justify-between text-[11px] text-[#cbd2de]">
+                  <span>Mic Voice Level (Gain)</span>
+                  <span className="font-mono text-[#93c5fd]">{Math.round(cfg.mic_gain * 100)}%</span>
+                </div>
+                <input
+                  type="range"
+                  min={0}
+                  max={4}
+                  step={0.05}
+                  value={cfg.mic_gain}
+                  onChange={(e) => setCfg({ mic_gain: Number(e.target.value) })}
+                  className="w-full"
+                />
+              </label>
+
+              <label className="space-y-1">
+                <div className="flex justify-between text-[11px] text-[#cbd2de]">
+                  <span>Noise Gate</span>
+                  <span className="font-mono text-[#93c5fd]">
+                    {cfg.mic_noise_gate_db <= -85 ? "OFF" : `${Math.round(cfg.mic_noise_gate_db)} dB`}
+                  </span>
+                </div>
+                <input
+                  type="range"
+                  min={-90}
+                  max={-20}
+                  step={1}
+                  value={cfg.mic_noise_gate_db}
+                  onChange={(e) => setCfg({ mic_noise_gate_db: Number(e.target.value) })}
+                  className="w-full"
+                />
+              </label>
+            </div>
+
+            <div className="space-y-1">
+              <div className="flex justify-between text-[10px] font-mono text-[#9aa1ae]">
+                <span>MIC VOICE LEVEL</span>
+                <span>{audio.mic_rms_db.toFixed(0)} dB</span>
+              </div>
+              <div className="h-1.5 bg-[#111317] overflow-hidden">
+                <div
+                  className="h-full bg-gradient-to-r from-[#16a34a] via-[#eab308] to-[#dc2626] transition-all duration-75"
+                  style={{ width: `${cfg.mic_muted ? 0 : dbPct(audio.mic_rms_db)}%` }}
+                />
+              </div>
+            </div>
+
+            {audio.mic_error && <div className="text-[11px] text-[#f87171]">{audio.mic_error}</div>}
           </div>
         </div>
       </div>
