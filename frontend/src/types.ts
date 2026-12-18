@@ -65,6 +65,17 @@ export interface VideoColorConfig {
   sharpness: number;
 }
 
+export interface VideoColorPreset {
+  id: string;
+  name: string;
+  brightness: number;
+  contrast: number;
+  saturation: number;
+  gamma: number;
+  hue: number;
+  sharpness: number;
+}
+
 export interface StudioConfig {
   capture: {
     video_device: string;
@@ -78,6 +89,8 @@ export interface StudioConfig {
     auto_start: boolean;
   };
   video_color?: VideoColorConfig;
+  video_color_presets?: VideoColorPreset[];
+  active_color_preset_id?: string;
   audio: {
     master_volume: number;
     master_muted: boolean;

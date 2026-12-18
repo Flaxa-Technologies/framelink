@@ -159,6 +159,7 @@ function StudioApp() {
   const toastTimer = useRef<number | null>(null);
   const lastLocalToastSeq = useRef<number>(0);
   const firstRunTriggered = useRef(false);
+  const colorSaveTimer = useRef<number | null>(null);
 
   const showToast = useCallback((msg: string) => {
     setToast(msg);
@@ -743,7 +744,7 @@ function StudioApp() {
             </span>
           )}
           <span className="font-semibold text-[#cbd2de]">FrameLink</span>
-          <span className="font-mono">v{local?.app_version || "1.4.1"}</span>
+          <span className="font-mono">v{local?.app_version || "1.5.0"}</span>
         </div>
       </nav>
 
@@ -961,10 +962,23 @@ function StudioApp() {
         {showColorModal && config && (
           <ColorGradeModal
             color={config.video_color || DEFAULT_VIDEO_COLOR}
-            onChange={(nextColor) => {
-              setConfig({ ...config, video_color: nextColor });
-              api.putConfig({ video_color: nextColor }).catch(() => {});
+            presets={config.video_color_presets || []}
+            activePresetId={config.active_color_preset_id || ""}
+            isLiveOrRec={stLiveL || stLiveP || recOn}
+            onChangeColor={(nextColor, nextPresetId) => {
+              const nextActive = nextPresetId !== undefined ? nextPresetId : (config.active_color_preset_id || "");
+              setConfig({ ...config, video_color: nextColor, active_color_preset_id: nextActive });
+              if (colorSaveTimer.current) window.clearTimeout(colorSaveTimer.current);
+              colorSaveTimer.current = window.setTimeout(() => {
+                api.putConfig({ video_color: nextColor, active_color_preset_id: nextActive }).catch(() => {});
+              }, 55);
             }}
+            onChangePresets={(nextPresets, nextActiveId) => {
+              const activeId = nextActiveId !== undefined ? nextActiveId : (config.active_color_preset_id || "");
+              setConfig({ ...config, video_color_presets: nextPresets, active_color_preset_id: activeId });
+              api.putConfig({ video_color_presets: nextPresets, active_color_preset_id: activeId }).catch(() => {});
+            }}
+            onToast={showToast}
             onClose={() => setShowColorModal(false)}
           />
         )}

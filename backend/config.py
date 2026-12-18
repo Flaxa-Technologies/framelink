@@ -86,6 +86,8 @@ def default_config() -> dict[str, Any]:
             "hue": 0.0,
             "sharpness": 0.0,
         },
+        "video_color_presets": [],
+        "active_color_preset_id": "",
         "audio": {
             "master_volume": 1.0,
             "master_muted": False,

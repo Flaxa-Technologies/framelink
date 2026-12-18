@@ -1,11 +1,13 @@
 from __future__ import annotations
 
+import ctypes
 import json
 import logging
 import os
 import re
 import shutil
 import signal
+import socket
 import subprocess
 import threading
 import time
@@ -113,6 +115,80 @@ def probe_media_file(path: Path, count_frames: bool = False) -> dict[str, Any]:
         return {"error": str(exc)}
 
 
+_LIBZMQ_LOCK = threading.Lock()
+_LIBZMQ: Any = None
+_LIBZMQ_TRIED = False
+
+
+def _get_libzmq() -> Any:
+    global _LIBZMQ, _LIBZMQ_TRIED
+    with _LIBZMQ_LOCK:
+        if _LIBZMQ_TRIED:
+            return _LIBZMQ
+        _LIBZMQ_TRIED = True
+        for name in ("libzmq.so.5", "libzmq.so"):
+            try:
+                lib = ctypes.CDLL(name)
+                lib.zmq_ctx_new.restype = ctypes.c_void_p
+                lib.zmq_socket.argtypes = [ctypes.c_void_p, ctypes.c_int]
+                lib.zmq_socket.restype = ctypes.c_void_p
+                lib.zmq_setsockopt.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_void_p, ctypes.c_size_t]
+                lib.zmq_connect.argtypes = [ctypes.c_void_p, ctypes.c_char_p]
+                lib.zmq_send.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_size_t, ctypes.c_int]
+                lib.zmq_recv.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_size_t, ctypes.c_int]
+                lib.zmq_close.argtypes = [ctypes.c_void_p]
+                lib.zmq_ctx_term.argtypes = [ctypes.c_void_p]
+                _LIBZMQ = lib
+                break
+            except OSError:
+                continue
+        return _LIBZMQ
+
+
+def _pick_free_local_port() -> int:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        s.bind(("127.0.0.1", 0))
+        return int(s.getsockname()[1])
+
+
+def _send_ffmpeg_zmq_commands(port: int, commands: list[str]) -> bool:
+    if port <= 0 or not commands:
+        return False
+    lib = _get_libzmq()
+    if lib is None:
+        return False
+    ctx = lib.zmq_ctx_new()
+    if not ctx:
+        return False
+    sock = lib.zmq_socket(ctx, 3)  # ZMQ_REQ = 3
+    if not sock:
+        lib.zmq_ctx_term(ctx)
+        return False
+    try:
+        linger = ctypes.c_int(0)
+        timeout = ctypes.c_int(500)
+        lib.zmq_setsockopt(sock, 17, ctypes.byref(linger), ctypes.sizeof(linger))
+        lib.zmq_setsockopt(sock, 27, ctypes.byref(timeout), ctypes.sizeof(timeout))
+        lib.zmq_setsockopt(sock, 28, ctypes.byref(timeout), ctypes.sizeof(timeout))
+        if lib.zmq_connect(sock, f"tcp://127.0.0.1:{port}".encode("ascii")) != 0:
+            return False
+        buf = ctypes.create_string_buffer(256)
+        ok = True
+        for cmd in commands:
+            raw = cmd.encode("utf-8")
+            if lib.zmq_send(sock, raw, len(raw), 0) < 0:
+                ok = False
+                break
+            n = lib.zmq_recv(sock, buf, 255, 0)
+            if n <= 0:
+                ok = False
+                break
+        return ok
+    finally:
+        lib.zmq_close(sock)
+        lib.zmq_ctx_term(ctx)
+
+
 @dataclass
 class OutputPipeline:
     name: str
@@ -132,6 +208,7 @@ class OutputPipeline:
     dropped_frames: int = 0
     total_frames: int = 0
     last_error: str = ""
+    zmq_port: int = 0
     secrets: list[str] = field(default_factory=list)
 
 
@@ -259,13 +336,17 @@ class MediaEngine:
                             tpatch["stream_key_enc"] = ""
 
             self.config = _deep_merge(self.config, patch)
-            # Replace scene lists atomically when provided
+            # Replace scene & color preset lists atomically when provided
             if "scenes" in patch and isinstance(patch["scenes"], list):
                 self.config["scenes"] = patch["scenes"]
             if "portrait_scenes" in patch and isinstance(patch["portrait_scenes"], list):
                 self.config["portrait_scenes"] = patch["portrait_scenes"]
+            if "video_color_presets" in patch and isinstance(patch["video_color_presets"], list):
+                self.config["video_color_presets"] = patch["video_color_presets"]
             save_config(self.config)
             self._sync_live_audio_controls()
+            if "video_color" in patch:
+                self._sync_live_video_color()
             self.overlay_landscape.mark_dirty()
             self.overlay_portrait.mark_dirty()
             return self.get_public_config()
@@ -785,16 +866,33 @@ class MediaEngine:
             filters.append(f"adelay={offset_ms}|{offset_ms}")
         return ",".join(filters)
 
-    def _build_color_filter(self, vaapi: bool = False) -> str:
+    def _effective_color_values(self) -> tuple[float, float, float, float, float, float]:
         c = self.config.get("video_color") or {}
         if not c.get("enabled", False):
-            return ""
+            return (0.0, 1.0, 1.0, 1.0, 0.0, 0.0)
         b = max(-0.5, min(0.5, float(c.get("brightness", 0.0) or 0.0)))
         ct = max(0.5, min(2.0, float(c.get("contrast", 1.0) or 1.0)))
         sat = max(0.0, min(2.5, float(c.get("saturation", 1.0) or 1.0)))
         gam = max(0.5, min(2.0, float(c.get("gamma", 1.0) or 1.0)))
         hue = max(-180.0, min(180.0, float(c.get("hue", 0.0) or 0.0)))
         sharp = max(0.0, min(2.0, float(c.get("sharpness", 0.0) or 0.0)))
+        return (b, ct, sat, gam, hue, sharp)
+
+    def _build_live_color_filter(self, zmq_port: int) -> str:
+        b, ct, sat, gam, hue, sharp = self._effective_color_values()
+        parts: list[str] = []
+        if zmq_port > 0 and _get_libzmq() is not None:
+            parts.append(f"zmq=b='tcp\\://127.0.0.1\\:{zmq_port}'")
+        parts.append(
+            f"eq@grade=brightness={b:.3f}:contrast={ct:.3f}:saturation={sat:.3f}:gamma={gam:.3f}:eval=frame"
+        )
+        parts.append(f"hue@gradehue=h={hue:.1f}")
+        if sharp >= 0.05:
+            parts.append(f"unsharp=5:5:{sharp:.2f}:5:5:0.0")
+        return ",".join(parts)
+
+    def _build_color_filter(self, vaapi: bool = False) -> str:
+        b, ct, sat, gam, hue, sharp = self._effective_color_values()
         neutral = (
             abs(b) < 0.005
             and abs(ct - 1.0) < 0.005
@@ -806,7 +904,6 @@ class MediaEngine:
         if neutral:
             return ""
         if vaapi:
-            # Intel VAAPI GPU procamp filter (0% CPU): b in [-100,100], c in [0,10], s in [0,10], h in [-180,180]
             return f"procamp_vaapi=b={b * 100.0:.1f}:c={ct:.3f}:s={sat:.3f}:h={hue:.1f}"
         parts = [f"eq=brightness={b:.3f}:contrast={ct:.3f}:saturation={sat:.3f}:gamma={gam:.3f}"]
         if abs(hue) >= 0.5:
@@ -814,6 +911,31 @@ class MediaEngine:
         if sharp >= 0.05:
             parts.append(f"unsharp=5:5:{sharp:.2f}:5:5:0.0")
         return ",".join(parts)
+
+    def _sync_live_video_color(self) -> None:
+        b, ct, sat, gam, hue, _ = self._effective_color_values()
+        ports: list[int] = []
+        with self._lock:
+            if self._recording and self._recording.active and self._recording.zmq_port > 0:
+                ports.append(self._recording.zmq_port)
+            for pipe in self._streams.values():
+                if pipe and pipe.active and pipe.zmq_port > 0:
+                    ports.append(pipe.zmq_port)
+        if not ports:
+            return
+        cmds = [
+            f"eq@grade brightness {b:.3f}",
+            f"eq@grade contrast {ct:.3f}",
+            f"eq@grade saturation {sat:.3f}",
+            f"eq@grade gamma {gam:.3f}",
+            f"hue@gradehue h {hue:.1f}",
+        ]
+
+        def _push() -> None:
+            for p in ports:
+                _send_ffmpeg_zmq_commands(p, cmds)
+
+        threading.Thread(target=_push, daemon=True, name="zmq-color-sync").start()
 
     def _build_audio_mix_args(
         self, base_input_idx: int, reset_pts: bool
@@ -1006,6 +1128,7 @@ class MediaEngine:
         primary_dev = self.config["capture"].get("video_device", "/dev/video0")
         audio_br = int(rec_cfg.get("audio_bitrate_kbps", 192))
 
+        zmq_port = 0
         if chosen_mode == "passthrough":
             extra_aud_in, aud_fparts, aud_map = self._build_audio_mix_args(1, reset_pts=False)
             cmd = [
@@ -1050,7 +1173,8 @@ class MediaEngine:
             x264_crf = max(15, min(30, int(rec_cfg.get("x264_crf", 21))))
 
             pure_hdmi = is_pure_passthrough_scene(scene, primary_dev)
-            cpu_color = self._build_color_filter(vaapi=False)
+            zmq_port = _pick_free_local_port() if _get_libzmq() is not None else 0
+            cpu_color = self._build_live_color_filter(zmq_port)
             color_part = f"{cpu_color}," if cpu_color else ""
             if pure_hdmi:
                 extra_aud_in, aud_fparts, aud_map = self._build_audio_mix_args(1, reset_pts=False)
@@ -1223,7 +1347,7 @@ class MediaEngine:
             ]
             use_vaapi = True
 
-        return self._spawn_subscriber_pipeline(
+        pipe = self._spawn_subscriber_pipeline(
             name=f"recorder-{int(time.time() * 1000)}",
             kind="recording",
             cmd=cmd,
@@ -1232,6 +1356,8 @@ class MediaEngine:
             scene_id=scene.get("id", ""),
             use_vaapi=use_vaapi,
         )
+        pipe.zmq_port = zmq_port
+        return pipe
 
     def start_recording(self, mode: str | None = None, scene_id: str | None = None, orientation: str = "landscape") -> dict[str, Any]:
         with self._lock:
@@ -1719,7 +1845,8 @@ class MediaEngine:
             has_crop = crop_x != 0 or crop_y != 0 or crop_w != 1920 or crop_h != 1080
             needs_pad = dx != 0 or dy != 0 or dw != cw or dh != ch
             fps_part = f"fps={fps},"
-            stream_color = self._build_color_filter(vaapi=False)
+            stream_zmq_port = _pick_free_local_port() if _get_libzmq() is not None else 0
+            stream_color = self._build_live_color_filter(stream_zmq_port)
             color_suffix = f",{stream_color}" if stream_color else ""
 
             if not has_crop and not needs_pad and dw == cw and dh == ch:
@@ -1830,6 +1957,7 @@ class MediaEngine:
                 secrets=[stream_key],
                 use_vaapi=True,
             )
+            pipe.zmq_port = stream_zmq_port
             self._streams[target] = pipe
             return {"status": "streaming", "target": target, "scene_id": scene.get("id")}
 
