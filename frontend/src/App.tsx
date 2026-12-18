@@ -1,12 +1,16 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import {
   ArrowDown,
+  ArrowDownToLine,
   ArrowUp,
+  ArrowUpToLine,
   Bookmark,
   Circle,
   Clock,
   Copy,
+  Crosshair,
   Download,
+  Edit3,
   Eye,
   EyeOff,
   Film,
@@ -15,11 +19,14 @@ import {
   Headphones,
   Keyboard,
   Layers,
+  LayoutGrid,
   Lock,
   LockOpen,
+  Maximize2,
   MessageSquare,
   Mic,
   Monitor,
+  Palette,
   Pause,
   Play,
   Plus,
@@ -28,8 +35,10 @@ import {
   Server,
   Settings,
   ShieldAlert,
+  Sliders,
   Smartphone,
   Square,
+  StretchHorizontal,
   Trash2,
   Unlock,
   Volume2,
@@ -47,6 +56,8 @@ import {
 } from "./api";
 import { AudioRouterModal } from "./components/AudioRouterModal";
 import { CanvasStage } from "./components/CanvasStage";
+import { ChatHudModal } from "./components/ChatHudModal";
+import { ContextMenu, type ContextMenuItem } from "./components/ContextMenu";
 import { GameChatHud } from "./components/GameChatHud";
 import { InspectorDrawer } from "./components/InspectorDrawer";
 import { RecordingsModal } from "./components/RecordingsModal";
@@ -66,8 +77,38 @@ import type {
   StudioStatus,
 } from "./types";
 
+const DEFAULT_DOCK_COLS = [15, 24, 25, 17, 19]; // Scenes, Sources, Audio, Tools, Controls (%)
+const DEFAULT_DOCK_HEIGHT = 248;
+const DEFAULT_CHAT_WIDTH = 310;
+
 function dbToPct(db: number): number {
   return Math.max(0, Math.min(100, ((db + 65) / 65) * 100));
+}
+
+function loadSavedNum(key: string, fallback: number, min: number, max: number): number {
+  try {
+    const v = Number(localStorage.getItem(key));
+    if (Number.isFinite(v) && v >= min && v <= max) return v;
+  } catch {
+    /* ignore */
+  }
+  return fallback;
+}
+
+function loadSavedCols(): number[] {
+  try {
+    const raw = localStorage.getItem("fl_dock_cols");
+    if (raw) {
+      const arr = JSON.parse(raw);
+      if (Array.isArray(arr) && arr.length === 5 && arr.every((x) => typeof x === "number" && x >= 8)) {
+        const sum = arr.reduce((a, b) => a + b, 0);
+        if (sum > 90 && sum < 110) return arr;
+      }
+    }
+  } catch {
+    /* ignore */
+  }
+  return [...DEFAULT_DOCK_COLS];
 }
 
 function StudioApp() {
@@ -87,16 +128,26 @@ function StudioApp() {
   const [selectedSourceId, setSelectedSourceId] = useState<string | null>(null);
   const [showInspector, setShowInspector] = useState(false);
   const [showChatPane, setShowChatPane] = useState(true);
+  const [showChatHudModal, setShowChatHudModal] = useState(false);
   const [showRecordings, setShowRecordings] = useState(false);
   const [showSettings, setShowSettings] = useState(false);
   const [showAudioRouter, setShowAudioRouter] = useState(false);
   const [showShortcuts, setShowShortcuts] = useState(false);
   const [showUbuntuSetup, setShowUbuntuSetup] = useState(false);
   const [showUpdater, setShowUpdater] = useState(false);
+  const [openMenu, setOpenMenu] = useState<string | null>(null);
+  const [ctxMenu, setCtxMenu] = useState<{ x: number; y: number; items: ContextMenuItem[] } | null>(null);
+
   const [previewEnabled, setPreviewEnabled] = useState(true);
   const [tabVisible, setTabVisible] = useState(true);
   const [previewFps, setPreviewFps] = useState(20);
-  const [dockHeight, setDockHeight] = useState(244);
+
+  // Fully adjustable panel dimensions (persisted!)
+  const [dockHeight, setDockHeight] = useState(() => loadSavedNum("fl_dock_h", DEFAULT_DOCK_HEIGHT, 145, 620));
+  const [chatWidth, setChatWidth] = useState(() => loadSavedNum("fl_chat_w", DEFAULT_CHAT_WIDTH, 220, 560));
+  const [dockCols, setDockCols] = useState<number[]>(loadSavedCols);
+  const [draggingSplit, setDraggingSplit] = useState<string | null>(null);
+  const dockRef = useRef<HTMLElement>(null);
 
   const [chatPlatform, setChatPlatform] = useState<"youtube" | "twitch">("youtube");
   const [chatTarget, setChatTarget] = useState("");
@@ -110,15 +161,50 @@ function StudioApp() {
   const showToast = useCallback((msg: string) => {
     setToast(msg);
     if (toastTimer.current) window.clearTimeout(toastTimer.current);
-    toastTimer.current = window.setTimeout(() => setToast(null), 3500);
+    toastTimer.current = window.setTimeout(() => setToast(null), 3200);
   }, []);
 
-  // Auto-pause live MJPEG preview when minimized/hidden so RAM & GPU stay ultra-low while gaming
+  // Globally suppress Chromium browser right-click menu (allow inside text inputs only)
+  useEffect(() => {
+    const blockBrowserContextMenu = (e: MouseEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA")) return;
+      e.preventDefault();
+    };
+    const closeMenuOnOutside = () => setOpenMenu(null);
+    window.addEventListener("contextmenu", blockBrowserContextMenu);
+    window.addEventListener("click", closeMenuOnOutside);
+    return () => {
+      window.removeEventListener("contextmenu", blockBrowserContextMenu);
+      window.removeEventListener("click", closeMenuOnOutside);
+    };
+  }, []);
+
+  // Auto-pause MJPEG preview when minimized/hidden so RAM & GPU stay low while gaming
   useEffect(() => {
     const onVis = () => setTabVisible(document.visibilityState === "visible");
     document.addEventListener("visibilitychange", onVis);
     return () => document.removeEventListener("visibilitychange", onVis);
   }, []);
+
+  // Persist layout sizes cleanly
+  useEffect(() => {
+    try {
+      localStorage.setItem("fl_dock_h", String(Math.round(dockHeight)));
+      localStorage.setItem("fl_chat_w", String(Math.round(chatWidth)));
+      localStorage.setItem("fl_dock_cols", JSON.stringify(dockCols));
+    } catch {
+      /* ignore */
+    }
+  }, [dockHeight, chatWidth, dockCols]);
+
+  const resetPanelLayout = () => {
+    setDockHeight(DEFAULT_DOCK_HEIGHT);
+    setChatWidth(DEFAULT_CHAT_WIDTH);
+    setDockCols([...DEFAULT_DOCK_COLS]);
+    setShowChatPane(true);
+    showToast("Panel layout reset to defaults");
+  };
 
   // Poll local Rust desktop bridge state when running inside FrameLink.exe
   useEffect(() => {
@@ -230,7 +316,7 @@ function StudioApp() {
       name: "Main Scene",
       canvas_width: editOrient === "portrait" ? 1080 : 1920,
       canvas_height: editOrient === "portrait" ? 1920 : 1080,
-      background_color: "#090b0f",
+      background_color: "#0b0c10",
       sources: [],
     };
 
@@ -296,6 +382,23 @@ function StudioApp() {
     setShowInspector(true);
   };
 
+  const duplicateSource = (srcId: string) => {
+    const orig = activeScene.sources.find((s) => s.id === srcId);
+    if (!orig) return;
+    const id = `src-${Date.now()}`;
+    const copy: SceneSource = {
+      ...JSON.parse(JSON.stringify(orig)),
+      id,
+      name: `${orig.name} Copy`,
+      x: orig.x + 24,
+      y: orig.y + 24,
+      z_index: activeScene.sources.length,
+    };
+    const next = scenesList.map((sc) => (sc.id === activeScene.id ? { ...sc, sources: [...sc.sources, copy] } : sc));
+    saveScenes(editOrient, next);
+    setSelectedSourceId(id);
+  };
+
   const deleteSource = (srcId: string) => {
     const next = scenesList.map((sc) =>
       sc.id === activeScene.id ? { ...sc, sources: sc.sources.filter((s) => s.id !== srcId) } : sc
@@ -304,12 +407,21 @@ function StudioApp() {
     if (selectedSourceId === srcId) setSelectedSourceId(null);
   };
 
-  const moveSourceZ = (srcId: string, dir: 1 | -1) => {
+  const moveSourceZ = (srcId: string, dir: 1 | -1 | "top" | "bottom") => {
     const ordered = [...activeScene.sources].sort((a, b) => a.z_index - b.z_index);
     const idx = ordered.findIndex((s) => s.id === srcId);
-    const sw = idx + dir;
-    if (idx < 0 || sw < 0 || sw >= ordered.length) return;
-    [ordered[idx], ordered[sw]] = [ordered[sw], ordered[idx]];
+    if (idx < 0) return;
+    if (dir === "top") {
+      const [item] = ordered.splice(idx, 1);
+      ordered.push(item);
+    } else if (dir === "bottom") {
+      const [item] = ordered.splice(idx, 1);
+      ordered.unshift(item);
+    } else {
+      const sw = idx + dir;
+      if (sw < 0 || sw >= ordered.length) return;
+      [ordered[idx], ordered[sw]] = [ordered[sw], ordered[idx]];
+    }
     const updated = ordered.map((s, i) => ({ ...s, z_index: i }));
     const next = scenesList.map((sc) => (sc.id === activeScene.id ? { ...sc, sources: updated } : sc));
     saveScenes(editOrient, next);
@@ -324,7 +436,7 @@ function StudioApp() {
       name: `Scene ${scenesList.length + 1}`,
       canvas_width: cw,
       canvas_height: ch,
-      background_color: "#090b0f",
+      background_color: "#0b0c10",
       sources: [
         {
           id: `hdmi-${Date.now()}`,
@@ -344,22 +456,156 @@ function StudioApp() {
     saveScenes(editOrient, [...scenesList, sc], id);
   };
 
-  const duplicateScene = () => {
+  const renameScene = (sc: Scene) => {
+    const nextName = window.prompt("Rename Scene:", sc.name);
+    if (!nextName || !nextName.trim()) return;
+    const next = scenesList.map((s) => (s.id === sc.id ? { ...s, name: nextName.trim() } : s));
+    saveScenes(editOrient, next);
+  };
+
+  const duplicateScene = (target?: Scene) => {
+    const srcSc = target || activeScene;
     const id = `scene-${Date.now()}`;
-    const copy: Scene = { ...JSON.parse(JSON.stringify(activeScene)), id, name: `${activeScene.name} Copy` };
+    const copy: Scene = { ...JSON.parse(JSON.stringify(srcSc)), id, name: `${srcSc.name} Copy` };
     saveScenes(editOrient, [...scenesList, copy], id);
   };
 
-  const deleteScene = () => {
+  const deleteScene = (targetId?: string) => {
     if (scenesList.length <= 1) return;
-    const rest = scenesList.filter((s) => s.id !== activeScene.id);
-    saveScenes(editOrient, rest, rest[0].id);
+    const delId = targetId || activeScene.id;
+    const rest = scenesList.filter((s) => s.id !== delId);
+    saveScenes(editOrient, rest, delId === activeScene.id ? rest[0].id : undefined);
   };
 
   const updateAudio = async (patch: Record<string, unknown>) => {
     if (!config) return;
     setConfig({ ...config, audio: { ...config.audio, ...patch } as StudioConfig["audio"] });
     await api.putConfig({ audio: patch }).catch(() => {});
+  };
+
+  // Smooth mouse-drag panel splitters (Vertical dock, Right chat pane, and 4 Horizontal dock dividers!)
+  const startVerticalDockDrag = (e: React.MouseEvent) => {
+    e.preventDefault();
+    const startY = e.clientY;
+    const startH = dockHeight;
+    setDraggingSplit("dock-v");
+    const onMove = (ev: MouseEvent) => {
+      const maxH = Math.max(260, Math.floor(window.innerHeight * 0.72));
+      setDockHeight(Math.max(145, Math.min(maxH, startH + (startY - ev.clientY))));
+    };
+    const onUp = () => {
+      setDraggingSplit(null);
+      window.removeEventListener("mousemove", onMove);
+      window.removeEventListener("mouseup", onUp);
+    };
+    window.addEventListener("mousemove", onMove);
+    window.addEventListener("mouseup", onUp);
+  };
+
+  const startChatWidthDrag = (e: React.MouseEvent) => {
+    e.preventDefault();
+    const startX = e.clientX;
+    const startW = chatWidth;
+    setDraggingSplit("chat-h");
+    const onMove = (ev: MouseEvent) => {
+      setChatWidth(Math.max(220, Math.min(580, startW + (startX - ev.clientX))));
+    };
+    const onUp = () => {
+      setDraggingSplit(null);
+      window.removeEventListener("mousemove", onMove);
+      window.removeEventListener("mouseup", onUp);
+    };
+    window.addEventListener("mousemove", onMove);
+    window.addEventListener("mouseup", onUp);
+  };
+
+  const startDockColDrag = (idx: number, e: React.MouseEvent) => {
+    e.preventDefault();
+    const totalW = dockRef.current?.getBoundingClientRect().width || window.innerWidth;
+    const startX = e.clientX;
+    const origCols = [...dockCols];
+    const pairSum = origCols[idx] + origCols[idx + 1];
+    setDraggingSplit(`col-${idx}`);
+    const onMove = (ev: MouseEvent) => {
+      const deltaPct = ((ev.clientX - startX) / totalW) * 100;
+      const nextA = Math.max(9, Math.min(pairSum - 9, origCols[idx] + deltaPct));
+      const nextB = pairSum - nextA;
+      const updated = [...origCols];
+      updated[idx] = nextA;
+      updated[idx + 1] = nextB;
+      setDockCols(updated);
+    };
+    const onUp = () => {
+      setDraggingSplit(null);
+      window.removeEventListener("mousemove", onMove);
+      window.removeEventListener("mouseup", onUp);
+    };
+    window.addEventListener("mousemove", onMove);
+    window.addEventListener("mouseup", onUp);
+  };
+
+  const openSceneContextMenu = (e: React.MouseEvent, sc: Scene) => {
+    e.preventDefault();
+    e.stopPropagation();
+    setCtxMenu({
+      x: e.clientX,
+      y: e.clientY,
+      items: [
+        {
+          label: "Switch to Scene",
+          icon: <Monitor className="w-3.5 h-3.5" />,
+          onClick: () => {
+            const key = editOrient === "portrait" ? "active_portrait_scene_id" : "active_landscape_scene_id";
+            api.putConfig({ [key]: sc.id }).then(setConfig);
+            setSelectedSourceId(null);
+          },
+        },
+        { label: "Rename Scene...", icon: <Edit3 className="w-3.5 h-3.5" />, onClick: () => renameScene(sc) },
+        { label: "Duplicate Scene", icon: <Copy className="w-3.5 h-3.5" />, onClick: () => duplicateScene(sc) },
+        { divider: true },
+        {
+          label: "Delete Scene",
+          danger: true,
+          disabled: scenesList.length <= 1,
+          icon: <Trash2 className="w-3.5 h-3.5" />,
+          onClick: () => deleteScene(sc.id),
+        },
+      ],
+    });
+  };
+
+  const openSourceListContextMenu = (e: React.MouseEvent, src: SceneSource) => {
+    e.preventDefault();
+    e.stopPropagation();
+    setSelectedSourceId(src.id);
+    const cw = activeScene.canvas_width;
+    const ch = activeScene.canvas_height;
+    setCtxMenu({
+      x: e.clientX,
+      y: e.clientY,
+      items: [
+        { label: "Properties", icon: <Sliders className="w-3.5 h-3.5" />, onClick: () => setShowInspector(true) },
+        { divider: true },
+        { label: "Fit to Screen", icon: <Maximize2 className="w-3.5 h-3.5" />, onClick: () => updateSource(src.id, { x: 0, y: 0, width: cw, height: ch }) },
+        {
+          label: "Center to Screen",
+          icon: <Crosshair className="w-3.5 h-3.5" />,
+          onClick: () => updateSource(src.id, { x: Math.round((cw - src.width) / 2), y: Math.round((ch - src.height) / 2) }),
+        },
+        { label: "Stretch to Screen", icon: <StretchHorizontal className="w-3.5 h-3.5" />, onClick: () => updateSource(src.id, { x: 0, y: 0, width: cw, height: ch }) },
+        { divider: true },
+        { label: "Bring to Front", icon: <ArrowUpToLine className="w-3.5 h-3.5" />, onClick: () => moveSourceZ(src.id, "top") },
+        { label: "Move Up", icon: <ArrowUp className="w-3.5 h-3.5" />, onClick: () => moveSourceZ(src.id, 1) },
+        { label: "Move Down", icon: <ArrowDown className="w-3.5 h-3.5" />, onClick: () => moveSourceZ(src.id, -1) },
+        { label: "Send to Back", icon: <ArrowDownToLine className="w-3.5 h-3.5" />, onClick: () => moveSourceZ(src.id, "bottom") },
+        { divider: true },
+        { label: src.enabled ? "Hide Source" : "Show Source", icon: src.enabled ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />, onClick: () => updateSource(src.id, { enabled: !src.enabled }) },
+        { label: src.locked ? "Unlock" : "Lock", icon: src.locked ? <Unlock className="w-3.5 h-3.5" /> : <Lock className="w-3.5 h-3.5" />, onClick: () => updateSource(src.id, { locked: !src.locked }) },
+        { label: "Duplicate", icon: <Copy className="w-3.5 h-3.5" />, onClick: () => duplicateSource(src.id) },
+        { divider: true },
+        { label: "Remove", danger: true, icon: <Trash2 className="w-3.5 h-3.5" />, onClick: () => deleteSource(src.id) },
+      ],
+    });
   };
 
   const selectedSource = activeScene.sources.find((s) => s.id === selectedSourceId) || null;
@@ -372,39 +618,128 @@ function StudioApp() {
   const storage = status?.system.storage;
   const effectivePreview = previewEnabled && tabVisible;
 
-  const startResizeDock = (e: React.PointerEvent) => {
-    const startY = e.clientY;
-    const startH = dockHeight;
-    const onMove = (ev: PointerEvent) => {
-      setDockHeight(Math.max(185, Math.min(460, startH + (startY - ev.clientY))));
-    };
-    const onUp = () => {
-      window.removeEventListener("pointermove", onMove);
-      window.removeEventListener("pointerup", onUp);
-    };
-    window.addEventListener("pointermove", onMove);
-    window.addEventListener("pointerup", onUp);
+  const menuDefs: Record<string, ContextMenuItem[]> = {
+    File: [
+      { label: "Recordings & Offline Compressor...", icon: <Film className="w-3.5 h-3.5" />, onClick: () => { reloadAll(); setShowRecordings(true); } },
+      { label: "Studio Settings...", icon: <Settings className="w-3.5 h-3.5" />, onClick: () => setShowSettings(true) },
+      ...(desktop
+        ? [
+            { divider: true },
+            { label: "Setup Ubuntu Server (SSH Wizard)...", icon: <Server className="w-3.5 h-3.5" />, onClick: () => setShowUbuntuSetup(true) },
+            { label: "Check for Updates...", icon: <Download className="w-3.5 h-3.5" />, onClick: () => { localApi.checkUpdate(); setShowUpdater(true); } },
+          ]
+        : []),
+    ],
+    Edit: [
+      { label: "Add Image Source", icon: <Plus className="w-3.5 h-3.5" />, onClick: () => addSource("image") },
+      { label: "Add Text Source", icon: <Plus className="w-3.5 h-3.5" />, onClick: () => addSource("text") },
+      { label: "Add Browser Source", icon: <Plus className="w-3.5 h-3.5" />, onClick: () => addSource("browser") },
+      { label: "Add Video Source", icon: <Plus className="w-3.5 h-3.5" />, onClick: () => addSource("video") },
+      { divider: true },
+      { label: "New Scene", icon: <Plus className="w-3.5 h-3.5" />, onClick: addScene },
+      { label: "Duplicate Active Scene", icon: <Copy className="w-3.5 h-3.5" />, onClick: () => duplicateScene() },
+    ],
+    View: [
+      { label: "Landscape Studio (16:9)", icon: <Monitor className="w-3.5 h-3.5" />, onClick: () => setMode("landscape") },
+      { label: "Vertical Studio (9:16)", icon: <Smartphone className="w-3.5 h-3.5" />, onClick: () => setMode("portrait") },
+      { label: "Dual Preview (16:9 + 9:16)", icon: <Layers className="w-3.5 h-3.5" />, onClick: () => setMode("dual") },
+      { divider: true },
+      { label: showChatPane ? "Hide Live Chat Sidebar" : "Show Live Chat Sidebar", icon: <MessageSquare className="w-3.5 h-3.5" />, onClick: () => setShowChatPane((v) => !v) },
+      { label: previewEnabled ? "Pause Live Preview" : "Resume Live Preview", icon: previewEnabled ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />, onClick: () => setPreviewEnabled((v) => !v) },
+      { divider: true },
+      { label: "Reset Panel Layout", icon: <LayoutGrid className="w-3.5 h-3.5" />, onClick: resetPanelLayout },
+    ],
+    Tools: [
+      ...(desktop
+        ? [
+            { label: "Windows Audio Router (Mic + Y-Splitter)...", icon: <Headphones className="w-3.5 h-3.5" />, onClick: () => setShowAudioRouter(true) },
+            { label: "Customize On-Game Chat HUD...", icon: <Palette className="w-3.5 h-3.5" />, onClick: () => setShowChatHudModal(true) },
+            { label: "Global Windows Shortcuts...", icon: <Keyboard className="w-3.5 h-3.5" />, onClick: () => setShowShortcuts(true) },
+            { divider: true },
+          ]
+        : []),
+      {
+        label: "Refresh Capture Card (Stream-Safe)",
+        icon: <RefreshCw className="w-3.5 h-3.5" />,
+        onClick: () => api.refreshCapture().then(() => showToast("Capture card refreshed (stream-safe)")),
+      },
+      {
+        label: tools?.brb_active ? "Turn OFF BRB Screen" : "Activate BRB Screen",
+        icon: <Pause className="w-3.5 h-3.5" />,
+        onClick: () => api.putStreamTools({ brb_active: !tools?.brb_active }),
+      },
+      {
+        label: tools?.privacy_shield ? "Turn OFF Privacy Shield" : "Activate Privacy Shield",
+        icon: <ShieldAlert className="w-3.5 h-3.5" />,
+        onClick: () => api.putStreamTools({ privacy_shield: !tools?.privacy_shield }),
+      },
+    ],
   };
 
   return (
-    <div className="h-screen w-screen flex flex-col bg-[#07090e] text-slate-100 overflow-hidden">
-      {/* Top Broadcast Console Bar */}
-      <header className="h-12 px-3 bg-[#0c1018] border-b border-white/[0.07] flex items-center justify-between gap-2 shrink-0">
-        <div className="flex items-center gap-2.5 min-w-0">
-          <div className="flex items-center gap-2 shrink-0">
-            <div className="w-7 h-7 rounded-lg bg-sky-500/15 border border-sky-400/50 flex items-center justify-center text-sky-400 font-black text-xs">
-              FL
+    <div className="h-screen w-screen flex flex-col bg-[#181a1f] text-[#e2e5eb] overflow-hidden">
+      {/* 1. Native Desktop Menu Bar (24px) */}
+      <nav className="h-6 px-1.5 bg-[#1f2228] border-b border-[#111317] flex items-center justify-between text-[11px] shrink-0 relative z-40">
+        <div className="flex items-center gap-0.5">
+          <img src="/assets/app.png" alt="FrameLink" draggable={false} className="w-4 h-4 rounded-[2px] mr-1.5 ml-0.5" />
+          {Object.keys(menuDefs).map((name) => (
+            <div key={name} className="relative">
+              <button
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setOpenMenu(openMenu === name ? null : name);
+                }}
+                onMouseEnter={() => openMenu && setOpenMenu(name)}
+                className={`px-2 py-0.5 rounded-[2px] transition-colors ${
+                  openMenu === name ? "bg-[#2b5ea8] text-white" : "text-[#cfd5e0] hover:bg-[#2d323c]"
+                }`}
+              >
+                {name}
+              </button>
+              {openMenu === name && (
+                <div
+                  onClick={(e) => e.stopPropagation()}
+                  className="absolute left-0 top-full mt-0.5 min-w-[230px] py-1 bg-[#232730] border border-[#3d4452] rounded-[3px] shadow-[0_8px_24px_rgba(0,0,0,0.65)]"
+                >
+                  {menuDefs[name].map((it, idx) =>
+                    it.divider ? (
+                      <div key={`mdiv-${idx}`} className="my-1 border-t border-[#343a47]" />
+                    ) : (
+                      <button
+                        key={it.label}
+                        onClick={() => {
+                          it.onClick?.();
+                          setOpenMenu(null);
+                        }}
+                        className="w-full px-2.5 py-1.5 flex items-center gap-2 text-left text-[#dfe3ea] hover:bg-[#2b5ea8] hover:text-white"
+                      >
+                        <span className="w-3.5 h-3.5 flex items-center justify-center opacity-85">{it.icon}</span>
+                        <span>{it.label}</span>
+                      </button>
+                    )
+                  )}
+                </div>
+              )}
             </div>
-            <div className="leading-tight">
-              <div className="text-sm font-bold tracking-tight text-white">FrameLink</div>
-              <div className="text-[10px] text-slate-400">v{local?.app_version || "1.1.0"}</div>
-            </div>
-          </div>
+          ))}
+        </div>
 
-          <div className="h-5 w-px bg-white/[0.08]" />
+        <div className="flex items-center gap-2 text-[10px] text-[#8d96a6] pr-1">
+          {toast && (
+            <span className="px-2 py-0.5 rounded-[2px] bg-[#2563eb]/25 border border-[#3b82f6]/50 text-[#bfdbfe] max-w-xs truncate">
+              {toast}
+            </span>
+          )}
+          <span className="font-semibold text-[#cbd2de]">FrameLink</span>
+          <span className="font-mono">v{local?.app_version || "1.2.0"}</span>
+        </div>
+      </nav>
 
-          {/* Studio Mode Switcher */}
-          <div className="flex items-center bg-black/40 border border-white/[0.08] rounded-lg p-0.5 text-[11px]">
+      {/* 2. Compact Native Studio Toolbar (34px) */}
+      <header className="h-[34px] px-2 bg-[#252931] border-b border-[#121418] flex items-center justify-between gap-2 shrink-0 text-[11px]">
+        <div className="flex items-center gap-1.5 min-w-0">
+          {/* Mode Segmented Control */}
+          <div className="flex items-center bg-[#181a1f] border border-[#343944] rounded-[3px] p-0.5">
             {(
               [
                 ["landscape", "16:9", Monitor],
@@ -415,25 +750,25 @@ function StudioApp() {
               <button
                 key={m}
                 onClick={() => { setMode(m); setSelectedSourceId(null); }}
-                className={`flex items-center gap-1.5 px-2.5 py-1 rounded-md transition ${
-                  mode === m ? "bg-sky-500/20 text-sky-300 font-semibold" : "text-slate-400 hover:text-slate-200"
+                className={`flex items-center gap-1 px-2 py-0.5 rounded-[2px] transition-colors ${
+                  mode === m ? "bg-[#2b5ea8] text-white font-semibold" : "text-[#9aa1ae] hover:text-white"
                 }`}
               >
-                <Icon className="w-3.5 h-3.5" />
+                <Icon className="w-3 h-3" />
                 {lbl}
               </button>
             ))}
           </div>
 
           {/* Capture Status + Stream-Safe Refresh */}
-          <div className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-white/[0.03] border border-white/[0.07] text-[11px]">
-            <span className={`w-2 h-2 rounded-full ${status?.capture.running ? "bg-emerald-400" : "bg-rose-400"}`} />
-            <span className="font-mono text-slate-200">
-              {status?.capture.running ? `${status.capture.actual_fps.toFixed(0)}/${status.capture.target_fps} FPS` : "Offline"}
+          <div className="flex items-center gap-1.5 px-2 py-0.5 rounded-[3px] bg-[#181a1f] border border-[#323742]">
+            <span className={`w-2 h-2 rounded-full ${status?.capture.running ? "bg-[#22c55e]" : "bg-[#ef4444]"}`} />
+            <span className="font-mono text-[#dfe3ea]">
+              {status?.capture.running ? `${status.capture.actual_fps.toFixed(0)}/${status.capture.target_fps} FPS` : "No Signal"}
             </span>
             <button
               onClick={() => api.refreshCapture().then(() => showToast("Capture card refreshed (stream-safe)")).catch((e) => showToast(e.message))}
-              className="ml-0.5 p-0.5 rounded hover:bg-white/10 text-slate-400 hover:text-sky-300"
+              className="p-0.5 rounded-[2px] hover:bg-[#323742] text-[#9aa1ae] hover:text-white"
               title="Stream-safe USB capture card refresh"
             >
               <RefreshCw className="w-3 h-3" />
@@ -444,132 +779,91 @@ function StudioApp() {
           {desktop && (
             <form
               onSubmit={(e) => { e.preventDefault(); applyNewServer(serverInput); }}
-              className="flex items-center gap-1 bg-black/40 border border-white/[0.08] rounded-lg px-2 py-0.5"
+              className="flex items-center gap-1 bg-[#181a1f] border border-[#323742] rounded-[3px] px-1.5 py-0.5"
             >
+              <span className="text-[10px] text-[#7c8494]">Server:</span>
               <input
                 value={serverInput}
                 onChange={(e) => setServerInput(e.target.value)}
-                placeholder="Ubuntu IP:8090"
-                className="w-32 bg-transparent text-[11px] font-mono text-slate-200 outline-none"
+                placeholder="192.168.1.x:8090"
+                className="w-28 bg-transparent text-[11px] font-mono text-[#e2e5eb] outline-none"
               />
-              <button
-                type="submit"
-                className="px-2 py-0.5 rounded bg-sky-500/20 hover:bg-sky-500/30 text-sky-300 text-[10px] font-semibold"
-              >
+              <button type="submit" className="px-1.5 py-0.5 rounded-[2px] bg-[#2b5ea8] hover:bg-[#2563eb] text-white text-[10px] font-medium">
                 Connect
               </button>
             </form>
           )}
         </div>
 
-        {/* Center Toast */}
-        {toast && (
-          <div className="px-3 py-1 rounded-lg bg-sky-500/20 border border-sky-400/50 text-sky-200 text-xs truncate max-w-sm">
-            {toast}
-          </div>
-        )}
-
-        {/* Right Telemetry + Native Desktop Actions */}
-        <div className="flex items-center gap-1.5 text-[11px]">
+        {/* Right Quick Tool Buttons */}
+        <div className="flex items-center gap-1">
           {desktop && local?.updater.available && (
             <button
               onClick={() => setShowUpdater(true)}
-              className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-emerald-500/20 border border-emerald-400/60 text-emerald-300 hover:bg-emerald-500/30 font-semibold animate-pulse"
+              className="flex items-center gap-1 px-2 py-1 rounded-[3px] bg-[#15803d] hover:bg-[#16a34a] border border-[#22c55e] text-white font-semibold"
             >
-              <Download className="w-3.5 h-3.5" /> Update v{local.updater.available.version}
+              <Download className="w-3 h-3" /> Update v{local.updater.available.version}
             </button>
           )}
-
-          {(stLiveL || stLiveP) && (
-            <div className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-rose-500/20 border border-rose-400/50 text-rose-200 font-mono font-semibold">
-              <span className="w-2 h-2 rounded-full bg-rose-400 animate-pulse" />
-              LIVE {fmtDuration(Math.max(status?.streaming.landscape.duration_sec || 0, status?.streaming.portrait.duration_sec || 0))}
-            </div>
-          )}
-
-          <div className="hidden xl:flex items-center gap-2 px-2.5 py-1 rounded-lg bg-white/[0.03] border border-white/[0.07] font-mono text-slate-300">
-            <span>CPU {status?.system.cpu_percent.toFixed(0) ?? 0}%</span>
-            <span className="text-slate-600">|</span>
-            <span>RAM {Math.round(status?.system.ram_used_mb ?? 0)}M</span>
-            {storage && (
-              <>
-                <span className="text-slate-600">|</span>
-                <span className={storage.warning_level === "ok" ? "text-slate-300" : "text-amber-300"}>
-                  <HardDrive className="w-3 h-3 inline mr-1" />
-                  {storage.free_gb.toFixed(1)}G
-                </span>
-              </>
-            )}
-          </div>
 
           {desktop ? (
             <>
               <button
                 onClick={() => setShowAudioRouter(true)}
-                className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border transition ${
-                  local?.audio.mic_active || local?.audio.splitter_active
-                    ? "bg-emerald-500/15 border-emerald-400/40 text-emerald-300"
-                    : "bg-white/[0.04] border-white/[0.08] text-slate-200 hover:border-sky-400/40"
+                className={`flex items-center gap-1 px-2 py-1 app-btn ${
+                  local?.audio.mic_active || local?.audio.splitter_active ? "!border-[#22c55e]/70 !text-[#86efac]" : ""
                 }`}
-                title="Windows Microphone & Desktop Audio Y-Splitter"
+                title="Windows Mic & Desktop Audio Y-Splitter"
               >
                 <Headphones className="w-3.5 h-3.5" /> Audio Router
               </button>
               <button
-                onClick={() => setShowShortcuts(true)}
-                className="p-1.5 rounded-lg bg-white/[0.04] border border-white/[0.08] text-slate-300 hover:border-sky-400/40"
-                title="Global Hotkeys"
+                onClick={() => setShowChatHudModal(true)}
+                className={`flex items-center gap-1 px-2 py-1 app-btn ${
+                  local?.hud.visible ? "!bg-[#2b5ea8] !border-[#4b83d6] !text-white" : ""
+                }`}
+                title="Customize & Toggle On-Game Chat Overlay"
               >
-                <Keyboard className="w-4 h-4" />
+                <Palette className="w-3.5 h-3.5" /> Chat HUD
               </button>
-              <button
-                onClick={() => setShowUbuntuSetup(true)}
-                className="p-1.5 rounded-lg bg-white/[0.04] border border-white/[0.08] text-slate-300 hover:border-sky-400/40"
-                title="Ubuntu Server SSH Setup Wizard"
-              >
-                <Server className="w-4 h-4" />
+              <button onClick={() => setShowShortcuts(true)} className="p-1 app-btn" title="Global Hotkeys">
+                <Keyboard className="w-3.5 h-3.5" />
+              </button>
+              <button onClick={() => setShowUbuntuSetup(true)} className="p-1 app-btn" title="Ubuntu SSH Setup Wizard">
+                <Server className="w-3.5 h-3.5" />
               </button>
               <button
                 onClick={() => { localApi.checkUpdate(); setShowUpdater(true); }}
-                className="p-1.5 rounded-lg bg-white/[0.04] border border-white/[0.08] text-slate-300 hover:border-sky-400/40"
+                className="p-1 app-btn"
                 title="Check for Updates"
               >
-                <Download className="w-4 h-4" />
+                <Download className="w-3.5 h-3.5" />
               </button>
             </>
           ) : (
-            <a
-              href={serverUrl("/download/FrameLinkSetup.exe")}
-              className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-sky-500/15 border border-sky-400/40 text-sky-300 hover:bg-sky-500/25 font-medium"
-            >
-              <Download className="w-3.5 h-3.5" /> Windows Installer
+            <a href={serverUrl("/download/FrameLinkSetup.exe")} className="flex items-center gap-1 px-2 py-1 app-btn-primary">
+              <Download className="w-3 h-3" /> Windows App
             </a>
           )}
 
           <button
             onClick={() => setShowChatPane((v) => !v)}
-            className={`p-1.5 rounded-lg border ${
-              showChatPane ? "bg-sky-500/20 border-sky-400/50 text-sky-300" : "bg-white/[0.04] border-white/[0.08] text-slate-400"
-            }`}
-            title="Live Chat & Stream Tools Sidebar"
+            className={`p-1 app-btn ${showChatPane ? "!bg-[#2b5ea8] !border-[#4b83d6] !text-white" : ""}`}
+            title="Toggle Live Chat & Stream Tools Panel"
           >
-            <MessageSquare className="w-4 h-4" />
+            <MessageSquare className="w-3.5 h-3.5" />
           </button>
 
-          <button
-            onClick={() => setShowSettings(true)}
-            className="p-1.5 rounded-lg bg-white/[0.04] border border-white/[0.08] text-slate-300 hover:border-sky-400/50"
-            title="Studio Settings"
-          >
-            <Settings className="w-4 h-4" />
+          <button onClick={() => setShowSettings(true)} className="p-1 app-btn" title="Studio Settings">
+            <Settings className="w-3.5 h-3.5" />
           </button>
         </div>
       </header>
 
-      {/* Main Broadcast Stage + Optional Right Drawers */}
+      {/* 3. Main Broadcast Viewport + Resizable Right Sidebar */}
       <div className="flex-1 min-h-0 flex overflow-hidden">
         {mode === "dual" ? (
-          <div className="flex-1 min-w-0 min-h-0 grid grid-cols-2 divide-x divide-white/[0.07]">
+          <div className="flex-1 min-w-0 min-h-0 grid grid-cols-2 divide-x divide-[#14161a]">
             <CanvasStage
               scene={landScene}
               orientation="landscape"
@@ -581,6 +875,10 @@ function StudioApp() {
               streamTools={tools}
               onSelectSource={setSelectedSourceId}
               onUpdateSource={updateSource}
+              onAddSource={addSource}
+              onDuplicateSource={duplicateSource}
+              onDeleteSource={deleteSource}
+              onMoveSourceZ={moveSourceZ}
               onOpenInspector={() => setShowInspector(true)}
               onRefreshCapture={() => api.refreshCapture()}
               onTogglePreview={() => setPreviewEnabled((v) => !v)}
@@ -597,6 +895,10 @@ function StudioApp() {
               streamTools={tools}
               onSelectSource={() => {}}
               onUpdateSource={() => {}}
+              onAddSource={() => {}}
+              onDuplicateSource={() => {}}
+              onDeleteSource={() => {}}
+              onMoveSourceZ={() => {}}
               onOpenInspector={() => {}}
               onRefreshCapture={() => {}}
               onTogglePreview={() => {}}
@@ -615,6 +917,10 @@ function StudioApp() {
             streamTools={tools}
             onSelectSource={setSelectedSourceId}
             onUpdateSource={updateSource}
+            onAddSource={addSource}
+            onDuplicateSource={duplicateSource}
+            onDeleteSource={deleteSource}
+            onMoveSourceZ={moveSourceZ}
             onOpenInspector={() => setShowInspector(true)}
             onRefreshCapture={() => api.refreshCapture()}
             onTogglePreview={() => setPreviewEnabled((v) => !v)}
@@ -633,80 +939,77 @@ function StudioApp() {
           />
         )}
 
-        {/* Right Live Stream Chat & On-Game HUD Sidebar */}
+        {/* Resizable Horizontal Splitter for Chat Sidebar */}
         {showChatPane && (
-          <aside className="w-80 shrink-0 bg-[#0b0f17] border-l border-white/[0.07] flex flex-col min-h-0 text-xs">
-            <div className="p-3 border-b border-white/[0.07] space-y-2">
-              <div className="flex items-center justify-between">
-                <span className="font-semibold flex items-center gap-1.5 text-white">
-                  <MessageSquare className="w-3.5 h-3.5 text-sky-400" /> Live Stream Chat
+          <>
+            <div
+              onMouseDown={startChatWidthDrag}
+              className={`splitter-h ${draggingSplit === "chat-h" ? "dragging" : ""}`}
+              title="Drag to resize Live Chat sidebar"
+            />
+            <aside style={{ width: chatWidth }} className="shrink-0 dock-panel text-[11px]">
+              <div className="dock-header">
+                <span className="flex items-center gap-1.5">
+                  <MessageSquare className="w-3 h-3 text-[#60a5fa]" /> Live Chat
                 </span>
-                <span className={`text-[10px] font-mono ${chat?.connected ? "text-emerald-400" : "text-slate-500"}`}>
+                <span className={`text-[10px] font-mono ${chat?.connected ? "text-[#4ade80]" : "text-[#7a8291]"}`}>
                   {chat?.connected
-                    ? `LIVE${chat.viewer_count ? ` · ${chat.viewer_count} watching` : ""}`
+                    ? `LIVE${chat.viewer_count ? ` · ${chat.viewer_count}` : ""}`
                     : chat?.connecting
-                    ? "CONNECTING..."
+                    ? "CONNECTING"
                     : "OFFLINE"}
                 </span>
               </div>
 
-              <div className="flex gap-1">
-                {(["youtube", "twitch"] as const).map((p) => (
-                  <button
-                    key={p}
-                    onClick={() => setChatPlatform(p)}
-                    className={`flex-1 py-1 rounded-md text-[11px] border uppercase transition ${
-                      chatPlatform === p ? "bg-sky-500/20 border-sky-400/50 text-sky-300 font-semibold" : "bg-white/[0.03] border-white/[0.07] text-slate-400"
-                    }`}
-                  >
-                    {p}
-                  </button>
-                ))}
-              </div>
-
-              <div className="flex gap-1">
-                <input
-                  value={chatTarget}
-                  onChange={(e) => setChatTarget(e.target.value)}
-                  placeholder={chatPlatform === "youtube" ? "YouTube Live URL / @handle" : "Twitch channel"}
-                  className="flex-1 min-w-0 studio-input px-2 py-1 text-[11px]"
-                />
-                <button
-                  onClick={() => api.connectChat(chatPlatform, chatTarget).then(() => showToast("Connecting live chat...")).catch((e) => showToast(e.message))}
-                  className="px-2.5 py-1 rounded-lg bg-sky-500 hover:bg-sky-400 text-slate-950 font-semibold text-[11px]"
-                >
-                  Go
-                </button>
-                <button
-                  onClick={() => api.testChat()}
-                  className="px-2 py-1 rounded-lg bg-white/[0.06] border border-white/[0.1] text-slate-300 text-[11px]"
-                >
-                  Test
-                </button>
-              </div>
-
-              {/* Native Windows On-Game Click-Through Chat HUD Controls */}
-              {desktop && local && (
-                <div className="pt-1.5 border-t border-white/[0.06] space-y-2">
-                  <div className="flex gap-1.5">
+              <div className="p-2 border-b border-[#14161a] space-y-1.5 bg-[#1e2127]">
+                <div className="flex gap-1">
+                  {(["youtube", "twitch"] as const).map((p) => (
                     <button
-                      onClick={() => localApi.setHud({ visible: !local.hud.visible })}
-                      className={`flex-1 py-1.5 rounded-lg border text-[11px] font-semibold flex items-center justify-center gap-1 ${
-                        local.hud.visible
-                          ? "bg-emerald-500/20 border-emerald-400/50 text-emerald-300"
-                          : "bg-sky-500/15 border-sky-400/40 text-sky-300"
+                      key={p}
+                      onClick={() => setChatPlatform(p)}
+                      className={`flex-1 py-0.5 text-[10px] uppercase app-btn ${
+                        chatPlatform === p ? "!bg-[#2b5ea8] !border-[#4b83d6] !text-white font-semibold" : ""
                       }`}
                     >
-                      <Eye className="w-3.5 h-3.5" />
-                      {local.hud.visible ? "Game HUD: ON" : "Show on Game Screen"}
+                      {p}
+                    </button>
+                  ))}
+                </div>
+
+                <div className="flex gap-1">
+                  <input
+                    value={chatTarget}
+                    onChange={(e) => setChatTarget(e.target.value)}
+                    placeholder={chatPlatform === "youtube" ? "YouTube Live URL / @handle" : "Twitch channel"}
+                    className="flex-1 min-w-0 studio-input px-2 py-1 text-[11px]"
+                  />
+                  <button
+                    onClick={() => api.connectChat(chatPlatform, chatTarget).then(() => showToast("Connecting chat...")).catch((e) => showToast(e.message))}
+                    className="px-2 py-1 app-btn-primary font-semibold"
+                  >
+                    Go
+                  </button>
+                  <button onClick={() => api.testChat()} className="px-2 py-1 app-btn" title="Send Test Chat Message">
+                    Test
+                  </button>
+                </div>
+
+                {desktop && local && (
+                  <div className="pt-1 border-t border-[#2c313b] flex gap-1">
+                    <button
+                      onClick={() => localApi.setHud({ visible: !local.hud.visible })}
+                      className={`flex-1 py-1 font-semibold flex items-center justify-center gap-1 ${
+                        local.hud.visible ? "app-btn-primary" : "app-btn"
+                      }`}
+                    >
+                      <Eye className="w-3 h-3" />
+                      {local.hud.visible ? "HUD: ON" : "Game HUD"}
                     </button>
                     {local.hud.visible && (
                       <button
                         onClick={() => localApi.setHud({ locked: !local.hud.locked })}
-                        className={`px-2.5 py-1.5 rounded-lg border text-[11px] flex items-center gap-1 ${
-                          local.hud.locked
-                            ? "bg-amber-500/20 border-amber-400/50 text-amber-300"
-                            : "bg-white/[0.06] border-white/[0.1] text-slate-300"
+                        className={`px-2 py-1 app-btn flex items-center gap-1 ${
+                          local.hud.locked ? "!border-amber-500/70 !text-amber-300" : ""
                         }`}
                         title="Toggle Click-Through Lock (Ctrl+Shift+L)"
                       >
@@ -714,127 +1017,106 @@ function StudioApp() {
                         {local.hud.locked ? "Locked" : "Move"}
                       </button>
                     )}
+                    <button
+                      onClick={() => setShowChatHudModal(true)}
+                      className="px-2 py-1 app-btn flex items-center gap-1"
+                      title="Customize Background, Transparency, Text Colors & Font"
+                    >
+                      <Palette className="w-3 h-3 text-[#60a5fa]" /> Style
+                    </button>
                   </div>
-                  {local.hud.visible && (
-                    <div className="grid grid-cols-2 gap-2 text-[10px] text-slate-400">
-                      <label className="space-y-0.5">
-                        <span>Opacity {Math.round(local.hud.opacity * 100)}%</span>
-                        <input
-                          type="range"
-                          min={0.15}
-                          max={0.95}
-                          step={0.05}
-                          value={local.hud.opacity}
-                          onChange={(e) => localApi.setHud({ opacity: Number(e.target.value) })}
-                          className="w-full"
-                        />
-                      </label>
-                      <label className="space-y-0.5">
-                        <span>Font {Math.round(local.hud.font_size)}px</span>
-                        <input
-                          type="range"
-                          min={11}
-                          max={24}
-                          step={1}
-                          value={local.hud.font_size}
-                          onChange={(e) => localApi.setHud({ font_size: Number(e.target.value) })}
-                          className="w-full"
-                        />
-                      </label>
+                )}
+
+                {chat?.error && <div className="text-[10px] text-[#f87171] truncate">{chat.error}</div>}
+              </div>
+
+              <div className="flex-1 overflow-y-auto p-2 space-y-1 bg-[#16181d]">
+                {!chat?.messages?.length ? (
+                  <div className="text-center text-[#6e7787] text-[11px] py-6">
+                    Connect YouTube Live or Twitch chat above, or click <b>Test</b>.
+                  </div>
+                ) : (
+                  chat.messages.map((m) => (
+                    <div
+                      key={m.seq}
+                      className={`px-2 py-1 rounded-[2px] ${
+                        m.superchat ? "bg-[#78350f]/50 border border-amber-500/50" : "bg-[#1f2229]"
+                      }`}
+                    >
+                      {m.superchat && <span className="text-amber-300 font-bold mr-1">[{m.superchat}]</span>}
+                      {m.badge && !m.superchat && <span className="text-emerald-400 font-semibold mr-1">[{m.badge}]</span>}
+                      <span className="font-semibold mr-1" style={{ color: m.color || "#60a5fa" }}>{m.author}:</span>
+                      <span className="text-[#e2e5eb] break-words">{m.message}</span>
                     </div>
-                  )}
-                </div>
-              )}
+                  ))
+                )}
+              </div>
 
-              {chat?.error && <div className="text-[10px] text-rose-400 truncate">{chat.error}</div>}
-            </div>
-
-            <div className="flex-1 overflow-y-auto p-2.5 space-y-1.5">
-              {!chat?.messages?.length ? (
-                <div className="text-center text-slate-500 text-[11px] py-8">
-                  Connect YouTube Live or Twitch chat above, or click <b>Test</b> to preview the game overlay.
-                </div>
-              ) : (
-                chat.messages.map((m) => (
-                  <div
-                    key={m.seq}
-                    className={`px-2.5 py-1.5 rounded-lg ${
-                      m.superchat ? "bg-amber-950/60 border border-amber-500/40" : "bg-white/[0.03]"
-                    }`}
+              <div className="p-2 border-t border-[#14161a] space-y-1.5 bg-[#1e2127]">
+                <div className="flex gap-1">
+                  <input
+                    value={bannerText}
+                    onChange={(e) => setBannerText(e.target.value)}
+                    placeholder="Lower-third stream ticker..."
+                    className="flex-1 min-w-0 studio-input px-2 py-1 text-[11px]"
+                  />
+                  <button
+                    onClick={() => api.putStreamTools({ banner_active: !tools?.banner_active, banner_text: bannerText })}
+                    className={`px-2 py-1 flex items-center gap-1 ${tools?.banner_active ? "app-btn-primary" : "app-btn"}`}
                   >
-                    {m.superchat && <span className="text-amber-300 font-bold mr-1">[{m.superchat}]</span>}
-                    {m.badge && !m.superchat && <span className="text-emerald-400 font-semibold mr-1">[{m.badge}]</span>}
-                    <span className="font-semibold mr-1" style={{ color: m.color || "#38bdf8" }}>{m.author}:</span>
-                    <span className="text-slate-200 break-words">{m.message}</span>
-                  </div>
-                ))
-              )}
-            </div>
-
-            <div className="p-2.5 border-t border-white/[0.07] space-y-2 bg-black/25">
-              <div className="flex gap-1">
-                <input
-                  value={bannerText}
-                  onChange={(e) => setBannerText(e.target.value)}
-                  placeholder="Live lower-third banner..."
-                  className="flex-1 min-w-0 studio-input px-2 py-1 text-[11px]"
-                />
-                <button
-                  onClick={() => api.putStreamTools({ banner_active: !tools?.banner_active, banner_text: bannerText })}
-                  className={`px-2.5 py-1 rounded-lg border text-[11px] flex items-center gap-1 ${
-                    tools?.banner_active ? "bg-emerald-500/20 border-emerald-400 text-emerald-300" : "bg-white/[0.05] border-white/[0.1] text-slate-300"
-                  }`}
-                >
-                  <Flag className="w-3 h-3" /> {tools?.banner_active ? "ON" : "Show"}
-                </button>
+                    <Flag className="w-3 h-3" /> {tools?.banner_active ? "ON" : "Show"}
+                  </button>
+                </div>
+                <div className="flex gap-1">
+                  <input
+                    value={markerLabel}
+                    onChange={(e) => setMarkerLabel(e.target.value)}
+                    placeholder="Highlight marker note..."
+                    className="flex-1 min-w-0 studio-input px-2 py-1 text-[11px]"
+                  />
+                  <button
+                    onClick={() => api.addMarker(markerLabel).then(() => { setMarkerLabel(""); showToast("Highlight marker saved"); })}
+                    className="px-2 py-1 app-btn flex items-center gap-1"
+                  >
+                    <Bookmark className="w-3 h-3 text-[#60a5fa]" /> Mark
+                  </button>
+                </div>
               </div>
-              <div className="flex gap-1">
-                <input
-                  value={markerLabel}
-                  onChange={(e) => setMarkerLabel(e.target.value)}
-                  placeholder="Highlight marker note..."
-                  className="flex-1 min-w-0 studio-input px-2 py-1 text-[11px]"
-                />
-                <button
-                  onClick={() => api.addMarker(markerLabel).then(() => { setMarkerLabel(""); showToast("Highlight marker saved"); })}
-                  className="px-2.5 py-1 rounded-lg bg-sky-500/20 border border-sky-400/50 text-sky-200 text-[11px] flex items-center gap-1"
-                >
-                  <Bookmark className="w-3 h-3" /> Mark
-                </button>
-              </div>
-            </div>
-          </aside>
+            </aside>
+          </>
         )}
       </div>
 
-      {/* Resizable Splitter */}
+      {/* 4. Smooth Vertical Splitter (Drag up/down to resize entire bottom dock!) */}
       <div
-        onPointerDown={startResizeDock}
-        className="h-1.5 bg-[#0b0f17] border-t border-white/[0.07] hover:bg-sky-500/40 cursor-row-resize shrink-0 transition-colors"
+        onMouseDown={startVerticalDockDrag}
+        className={`splitter-v ${draggingSplit === "dock-v" ? "dragging" : ""}`}
+        title="Drag up or down to resize dock height"
       />
 
-      {/* Bottom Broadcast Desk */}
+      {/* 5. Bottom Multi-Pane Resizable Dock (Scenes | Sources | Audio Mixer | Live Tools | Controls) */}
       <section
+        ref={dockRef}
         style={{ height: dockHeight }}
-        className="shrink-0 bg-[#0b0f17] grid grid-cols-12 divide-x divide-white/[0.07] text-xs overflow-hidden"
+        className="shrink-0 bg-[#181a1f] flex overflow-hidden text-[11px]"
       >
-        {/* 1. Scenes */}
-        <div className="col-span-2 flex flex-col min-h-0 p-2.5">
-          <div className="flex items-center justify-between mb-2">
-            <span className="font-semibold text-[11px] uppercase tracking-wider text-slate-400">Scenes</span>
-            <div className="flex gap-0.5">
-              <button onClick={addScene} className="p-1 rounded-md hover:bg-white/[0.08] text-sky-400" title="New Scene">
+        {/* Pane 1: Scenes */}
+        <div style={{ width: `${dockCols[0]}%` }} className="dock-panel">
+          <div className="dock-header">
+            <span>Scenes</span>
+            <div className="flex items-center gap-0.5">
+              <button onClick={addScene} className="p-0.5 rounded-[2px] hover:bg-[#3a404d] text-[#93c5fd]" title="Add Scene">
                 <Plus className="w-3.5 h-3.5" />
               </button>
-              <button onClick={duplicateScene} className="p-1 rounded-md hover:bg-white/[0.08] text-slate-400" title="Duplicate">
+              <button onClick={() => duplicateScene()} className="p-0.5 rounded-[2px] hover:bg-[#3a404d] text-[#aeb6c4]" title="Duplicate Scene">
                 <Copy className="w-3 h-3" />
               </button>
-              <button onClick={deleteScene} className="p-1 rounded-md hover:bg-white/[0.08] text-rose-400" title="Delete">
+              <button onClick={() => deleteScene()} className="p-0.5 rounded-[2px] hover:bg-[#3a404d] text-[#f87171]" title="Delete Scene">
                 <Trash2 className="w-3 h-3" />
               </button>
             </div>
           </div>
-          <div className="flex-1 overflow-y-auto space-y-1">
+          <div className="flex-1 overflow-y-auto p-1 space-y-0.5 bg-[#16181d]">
             {scenesList.map((sc) => (
               <button
                 key={sc.id}
@@ -843,10 +1125,11 @@ function StudioApp() {
                   api.putConfig({ [key]: sc.id }).then(setConfig);
                   setSelectedSourceId(null);
                 }}
-                className={`w-full text-left px-2.5 py-1.5 rounded-lg truncate transition ${
+                onContextMenu={(e) => openSceneContextMenu(e, sc)}
+                className={`w-full text-left px-2 py-1 rounded-[2px] truncate ${
                   sc.id === activeScene.id
-                    ? "bg-sky-500/20 border border-sky-400/50 text-sky-200 font-semibold"
-                    : "bg-white/[0.03] border border-transparent text-slate-300 hover:border-white/[0.1]"
+                    ? "bg-[#2b5ea8] text-white font-semibold"
+                    : "text-[#cfd5e0] hover:bg-[#252932]"
                 }`}
               >
                 {sc.name}
@@ -855,23 +1138,25 @@ function StudioApp() {
           </div>
         </div>
 
-        {/* 2. Sources */}
-        <div className="col-span-3 flex flex-col min-h-0 p-2.5">
-          <div className="flex items-center justify-between mb-2">
-            <span className="font-semibold text-[11px] uppercase tracking-wider text-slate-400">Sources (Live)</span>
-            <div className="flex gap-1">
+        <div onMouseDown={(e) => startDockColDrag(0, e)} className={`splitter-h ${draggingSplit === "col-0" ? "dragging" : ""}`} title="Drag to resize panel" />
+
+        {/* Pane 2: Sources */}
+        <div style={{ width: `${dockCols[1]}%` }} className="dock-panel">
+          <div className="dock-header">
+            <span>Sources</span>
+            <div className="flex items-center gap-0.5">
               {(["image", "text", "browser", "video"] as const).map((t) => (
                 <button
                   key={t}
                   onClick={() => addSource(t)}
-                  className="px-1.5 py-0.5 rounded-md bg-white/[0.05] border border-white/[0.09] hover:border-sky-400/50 text-[10px] text-slate-300 capitalize"
+                  className="px-1.5 py-0.25 rounded-[2px] bg-[#1b1e24] hover:bg-[#383e4b] border border-[#3a404d] text-[10px] text-[#cfd5e0] capitalize"
                 >
                   +{t}
                 </button>
               ))}
             </div>
           </div>
-          <div className="flex-1 overflow-y-auto space-y-1">
+          <div className="flex-1 overflow-y-auto p-1 space-y-0.5 bg-[#16181d]">
             {[...activeScene.sources]
               .sort((a, b) => b.z_index - a.z_index)
               .map((src) => (
@@ -879,43 +1164,45 @@ function StudioApp() {
                   key={src.id}
                   onClick={() => setSelectedSourceId(src.id)}
                   onDoubleClick={() => { setSelectedSourceId(src.id); setShowInspector(true); }}
-                  className={`flex items-center justify-between gap-1 px-2.5 py-1.5 rounded-lg cursor-pointer transition ${
-                    selectedSourceId === src.id
-                      ? "bg-sky-500/20 border border-sky-400/50"
-                      : "bg-white/[0.03] border border-transparent hover:border-white/[0.1]"
+                  onContextMenu={(e) => openSourceListContextMenu(e, src)}
+                  className={`flex items-center justify-between gap-1 px-2 py-1 rounded-[2px] cursor-pointer ${
+                    selectedSourceId === src.id ? "bg-[#2b5ea8] text-white" : "hover:bg-[#252932] text-[#d6dce6]"
                   }`}
                 >
-                  <span className={`truncate ${src.enabled ? "text-slate-100" : "text-slate-500 line-through"}`}>
-                    {src.name}
-                  </span>
+                  <span className={`truncate ${src.enabled ? "" : "opacity-45 line-through"}`}>{src.name}</span>
                   <div className="flex items-center gap-0.5 shrink-0">
                     <button
                       onClick={(e) => { e.stopPropagation(); updateSource(src.id, { enabled: !src.enabled }); }}
-                      className={`p-1 rounded hover:bg-white/10 ${src.enabled ? "text-sky-400" : "text-slate-500"}`}
+                      className="p-0.5 rounded-[2px] hover:bg-black/25"
+                      title={src.enabled ? "Hide" : "Show"}
                     >
-                      {src.enabled ? <Eye className="w-3.5 h-3.5" /> : <EyeOff className="w-3.5 h-3.5" />}
+                      {src.enabled ? <Eye className="w-3 h-3" /> : <EyeOff className="w-3 h-3 opacity-60" />}
                     </button>
                     <button
                       onClick={(e) => { e.stopPropagation(); updateSource(src.id, { locked: !src.locked }); }}
-                      className="p-1 rounded hover:bg-white/10 text-slate-400"
+                      className="p-0.5 rounded-[2px] hover:bg-black/25"
+                      title={src.locked ? "Unlock" : "Lock"}
                     >
-                      {src.locked ? <Lock className="w-3 h-3 text-amber-400" /> : <Unlock className="w-3 h-3" />}
+                      {src.locked ? <Lock className="w-3 h-3 text-amber-300" /> : <Unlock className="w-3 h-3 opacity-70" />}
                     </button>
                     <button
                       onClick={(e) => { e.stopPropagation(); moveSourceZ(src.id, 1); }}
-                      className="p-1 rounded hover:bg-white/10 text-slate-400"
+                      className="p-0.5 rounded-[2px] hover:bg-black/25"
+                      title="Move Up"
                     >
                       <ArrowUp className="w-3 h-3" />
                     </button>
                     <button
                       onClick={(e) => { e.stopPropagation(); moveSourceZ(src.id, -1); }}
-                      className="p-1 rounded hover:bg-white/10 text-slate-400"
+                      className="p-0.5 rounded-[2px] hover:bg-black/25"
+                      title="Move Down"
                     >
                       <ArrowDown className="w-3 h-3" />
                     </button>
                     <button
                       onClick={(e) => { e.stopPropagation(); deleteSource(src.id); }}
-                      className="p-1 rounded hover:bg-rose-500/20 text-rose-400"
+                      className="p-0.5 rounded-[2px] hover:bg-[#991b1b]"
+                      title="Remove"
                     >
                       <Trash2 className="w-3 h-3" />
                     </button>
@@ -925,13 +1212,15 @@ function StudioApp() {
           </div>
         </div>
 
-        {/* 3. Audio Mixer */}
-        <div className="col-span-3 flex flex-col min-h-0 p-2.5">
-          <div className="flex items-center justify-between mb-2">
-            <span className="font-semibold text-[11px] uppercase tracking-wider text-slate-400">Audio Mixer</span>
-            <span className="text-[10px] font-mono text-slate-500">Sync {status?.audio.av_sync_diff_ms.toFixed(0) ?? 0}ms</span>
+        <div onMouseDown={(e) => startDockColDrag(1, e)} className={`splitter-h ${draggingSplit === "col-1" ? "dragging" : ""}`} title="Drag to resize panel" />
+
+        {/* Pane 3: Audio Mixer */}
+        <div style={{ width: `${dockCols[2]}%` }} className="dock-panel">
+          <div className="dock-header">
+            <span>Audio Mixer</span>
+            <span className="text-[10px] font-mono text-[#8d96a6]">Sync {status?.audio.av_sync_diff_ms.toFixed(0) ?? 0}ms</span>
           </div>
-          <div className="flex-1 overflow-y-auto space-y-2">
+          <div className="flex-1 overflow-y-auto p-1.5 space-y-1.5 bg-[#1a1d23]">
             {[
               {
                 label: "HDMI Capture",
@@ -943,7 +1232,7 @@ function StudioApp() {
                 onVol: (v: number) => updateAudio({ master_volume: v }),
               },
               {
-                label: `Windows Mic ${status?.audio.mic_connected ? "●" : ""}`,
+                label: `Windows Mic${status?.audio.mic_connected ? " ●" : ""}`,
                 muted: Boolean(config?.audio.mic_muted),
                 vol: config?.audio.mic_volume ?? 1,
                 dbL: status?.audio.mic_rms_l_db ?? -90,
@@ -952,7 +1241,7 @@ function StudioApp() {
                 onVol: (v: number) => updateAudio({ mic_volume: v }),
               },
               {
-                label: `Desktop Bridge ${status?.audio.desktop_connected ? "●" : ""}`,
+                label: `Desktop Bridge${status?.audio.desktop_connected ? " ●" : ""}`,
                 muted: Boolean(config?.audio.desktop_muted),
                 vol: config?.audio.desktop_volume ?? 1,
                 dbL: status?.audio.desktop_rms_l_db ?? -90,
@@ -961,28 +1250,28 @@ function StudioApp() {
                 onVol: (v: number) => updateAudio({ desktop_volume: v }),
               },
             ].map((ch) => (
-              <div key={ch.label} className="p-2 rounded-lg studio-card space-y-1">
+              <div key={ch.label} className="px-2 py-1.5 rounded-[2px] bg-[#21242b] border border-[#2d323d] space-y-1">
                 <div className="flex items-center justify-between text-[11px]">
-                  <span className="font-medium text-slate-200 flex items-center gap-1">
-                    {ch.label.includes("Mic") ? <Mic className="w-3 h-3 text-sky-400" /> : <Volume2 className="w-3 h-3 text-sky-400" />}
-                    {ch.label}
+                  <span className="font-medium text-[#dfe3ea] flex items-center gap-1 truncate">
+                    {ch.label.includes("Mic") ? <Mic className="w-3 h-3 text-[#60a5fa] shrink-0" /> : <Volume2 className="w-3 h-3 text-[#60a5fa] shrink-0" />}
+                    <span className="truncate">{ch.label}</span>
                   </span>
-                  <div className="flex items-center gap-1.5">
-                    <span className="font-mono text-[10px] text-slate-400">{Math.round(ch.vol * 100)}%</span>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <span className="font-mono text-[10px] text-[#9aa1ae]">{Math.round(ch.vol * 100)}%</span>
                     <button
                       onClick={ch.onMute}
-                      className={`p-0.5 rounded ${ch.muted ? "bg-rose-500/20 text-rose-400" : "text-slate-400 hover:text-white"}`}
+                      className={`p-0.5 rounded-[2px] ${ch.muted ? "bg-[#991b1b] text-white" : "text-[#9aa1ae] hover:text-white"}`}
                     >
-                      {ch.muted ? <VolumeX className="w-3.5 h-3.5" /> : <Volume2 className="w-3.5 h-3.5" />}
+                      {ch.muted ? <VolumeX className="w-3 h-3" /> : <Volume2 className="w-3 h-3" />}
                     </button>
                   </div>
                 </div>
                 <input type="range" min={0} max={2} step={0.05} value={ch.vol} onChange={(e) => ch.onVol(Number(e.target.value))} className="w-full" />
                 <div className="space-y-0.5">
                   {[ch.dbL, ch.dbR].map((db, idx) => (
-                    <div key={idx} className="h-1.5 rounded-full bg-black/60 overflow-hidden">
+                    <div key={idx} className="h-1 bg-[#111317] overflow-hidden">
                       <div
-                        className="h-full bg-gradient-to-r from-emerald-500 via-amber-400 to-rose-500 transition-all duration-75"
+                        className="h-full bg-gradient-to-r from-[#16a34a] via-[#eab308] to-[#dc2626] transition-all duration-75"
                         style={{ width: `${ch.muted ? 0 : dbToPct(db)}%` }}
                       />
                     </div>
@@ -993,35 +1282,35 @@ function StudioApp() {
           </div>
         </div>
 
-        {/* 4. Instant Live Stream Tools */}
-        <div className="col-span-2 flex flex-col min-h-0 p-2.5 gap-1.5">
-          <span className="font-semibold text-[11px] uppercase tracking-wider text-slate-400">Live Tools</span>
-          <div className="grid grid-cols-1 gap-1.5 flex-1 overflow-y-auto">
+        <div onMouseDown={(e) => startDockColDrag(2, e)} className={`splitter-h ${draggingSplit === "col-2" ? "dragging" : ""}`} title="Drag to resize panel" />
+
+        {/* Pane 4: Live Stream Tools */}
+        <div style={{ width: `${dockCols[3]}%` }} className="dock-panel">
+          <div className="dock-header">
+            <span>Stream Tools</span>
+          </div>
+          <div className="flex-1 overflow-y-auto p-1.5 space-y-1.5 bg-[#1a1d23]">
             <button
               onClick={() => api.putStreamTools({ brb_active: !tools?.brb_active })}
-              className={`flex items-center justify-center gap-1.5 py-1.5 rounded-lg border font-medium transition ${
-                tools?.brb_active
-                  ? "bg-amber-500/25 border-amber-400 text-amber-200"
-                  : "bg-white/[0.04] border-white/[0.08] text-slate-200 hover:border-amber-400/50"
+              className={`w-full py-1.5 font-medium flex items-center justify-center gap-1.5 ${
+                tools?.brb_active ? "bg-[#b45309] border border-[#f59e0b] text-white rounded-[3px]" : "app-btn"
               }`}
             >
               <Pause className="w-3.5 h-3.5" /> {tools?.brb_active ? "BRB ACTIVE" : "BRB Screen"}
             </button>
             <button
               onClick={() => api.putStreamTools({ privacy_shield: !tools?.privacy_shield })}
-              className={`flex items-center justify-center gap-1.5 py-1.5 rounded-lg border font-medium transition ${
-                tools?.privacy_shield
-                  ? "bg-rose-500/30 border-rose-400 text-rose-100"
-                  : "bg-white/[0.04] border-white/[0.08] text-slate-200 hover:border-rose-400/50"
+              className={`w-full py-1.5 font-medium flex items-center justify-center gap-1.5 ${
+                tools?.privacy_shield ? "app-btn-danger" : "app-btn"
               }`}
             >
               <ShieldAlert className="w-3.5 h-3.5" /> {tools?.privacy_shield ? "SCREEN HIDDEN" : "Privacy Shield"}
             </button>
-            <div className="p-2 rounded-lg studio-card space-y-1.5">
-              <div className="flex items-center justify-between text-[10px] text-slate-400">
+            <div className="p-1.5 rounded-[2px] bg-[#21242b] border border-[#2d323d] space-y-1">
+              <div className="flex items-center justify-between text-[10px] text-[#9aa1ae]">
                 <span className="flex items-center gap-1"><Clock className="w-3 h-3" /> Countdown</span>
                 {tools?.countdown_active && (
-                  <button onClick={() => api.putStreamTools({ countdown_active: false })} className="text-rose-400 hover:underline">
+                  <button onClick={() => api.putStreamTools({ countdown_active: false })} className="text-[#f87171] hover:underline">
                     Stop
                   </button>
                 )}
@@ -1031,97 +1320,139 @@ function StudioApp() {
                   <button
                     key={m}
                     onClick={() => api.putStreamTools({ countdown_seconds: m * 60, countdown_label: "STARTING SOON" })}
-                    className="py-1 rounded-md bg-white/[0.06] hover:bg-sky-500/20 border border-white/[0.08] text-[11px]"
+                    className="py-0.5 app-btn text-[10px]"
                   >
                     {m}m
                   </button>
                 ))}
               </div>
             </div>
-            <label className="flex items-center gap-1.5 px-1 text-[11px] text-slate-300 cursor-pointer">
+            <label className="flex items-center gap-1.5 px-1 text-[11px] text-[#cbd2de] cursor-pointer">
               <input
                 type="checkbox"
                 checked={Boolean(tools?.chat_on_stream)}
                 onChange={(e) => api.putStreamTools({ chat_on_stream: e.target.checked })}
-                className="accent-sky-400"
+                className="accent-[#3b82f6]"
               />
-              Burn Chat on Stream
+              <span className="truncate">Burn Chat on Stream</span>
             </label>
           </div>
         </div>
 
-        {/* 5. Master Broadcast Controls */}
-        <div className="col-span-2 flex flex-col min-h-0 p-2.5 gap-1.5">
-          <span className="font-semibold text-[11px] uppercase tracking-wider text-slate-400 mb-0.5">Broadcast</span>
-          <button
-            onClick={() =>
-              (stLiveL ? api.stopStream("landscape") : api.startStream("landscape", landScene.id))
-                .then(() => showToast(stLiveL ? "16:9 Stream Stopped" : "16:9 Stream LIVE"))
-                .catch((e) => showToast(e.message))
-            }
-            className={`w-full py-2 rounded-lg border font-semibold flex items-center justify-center gap-1.5 transition ${
-              stLiveL
-                ? "bg-rose-600/30 border-rose-400 text-rose-100"
-                : "bg-sky-500/20 border-sky-400/60 text-sky-200 hover:bg-sky-500/30"
-            }`}
-          >
-            {stLiveL ? <Square className="w-3.5 h-3.5" /> : <Radio className="w-3.5 h-3.5" />}
-            {stLiveL ? "Stop Stream" : "Go Live (16:9)"}
-          </button>
+        <div onMouseDown={(e) => startDockColDrag(3, e)} className={`splitter-h ${draggingSplit === "col-3" ? "dragging" : ""}`} title="Drag to resize panel" />
 
-          {recOn ? (
-            <div className="grid grid-cols-5 gap-1">
-              <button
-                onClick={() => api.stopRecording().then(() => { reloadAll(); showToast("Recording saved"); })}
-                className="col-span-3 py-1.5 rounded-lg bg-rose-600/30 border border-rose-400 text-rose-100 font-semibold flex items-center justify-center gap-1"
-              >
-                <Square className="w-3 h-3" /> Stop Rec
-              </button>
-              <button
-                onClick={() => (recPaused ? api.resumeRecording() : api.pauseRecording())}
-                className="col-span-2 py-1.5 rounded-lg bg-amber-500/20 border border-amber-400/60 text-amber-200 flex items-center justify-center gap-1"
-              >
-                {recPaused ? <Play className="w-3 h-3" /> : <Pause className="w-3 h-3" />}
-                {recPaused ? "Res" : "Pause"}
-              </button>
-            </div>
-          ) : (
+        {/* Pane 5: Controls */}
+        <div style={{ width: `${dockCols[4]}%` }} className="dock-panel">
+          <div className="dock-header">
+            <span>Controls</span>
+          </div>
+          <div className="flex-1 overflow-y-auto p-1.5 space-y-1.5 bg-[#1a1d23]">
             <button
-              onClick={() => api.startRecording({ orientation: editOrient, scene_id: activeScene.id }).then(() => showToast("Recording started")).catch((e) => showToast(e.message))}
-              className="w-full py-1.5 rounded-lg bg-white/[0.06] border border-white/[0.1] hover:border-rose-400/60 text-slate-100 font-medium flex items-center justify-center gap-1.5"
+              onClick={() =>
+                (stLiveL ? api.stopStream("landscape") : api.startStream("landscape", landScene.id))
+                  .then(() => showToast(stLiveL ? "16:9 Stream Stopped" : "16:9 Stream LIVE"))
+                  .catch((e) => showToast(e.message))
+              }
+              className={`w-full py-1.5 font-semibold flex items-center justify-center gap-1.5 ${
+                stLiveL ? "app-btn-danger" : "app-btn-primary"
+              }`}
             >
-              <Circle className="w-3 h-3 text-rose-400 fill-rose-400" /> Start Recording
+              {stLiveL ? <Square className="w-3.5 h-3.5" /> : <Radio className="w-3.5 h-3.5" />}
+              {stLiveL ? "Stop Streaming" : "Start Streaming"}
             </button>
-          )}
 
-          <button
-            onClick={() =>
-              (stLiveP ? api.stopStream("portrait") : api.startStream("portrait", portScene.id))
-                .then(() => showToast(stLiveP ? "9:16 Stream Stopped" : "9:16 Vertical LIVE"))
-                .catch((e) => showToast(e.message))
-            }
-            className={`w-full py-1.5 rounded-lg border flex items-center justify-center gap-1.5 transition ${
-              stLiveP
-                ? "bg-rose-600/25 border-rose-400 text-rose-100"
-                : "bg-white/[0.04] border-white/[0.08] text-slate-300 hover:border-sky-400/50"
-            }`}
-          >
-            <Smartphone className="w-3.5 h-3.5" /> {stLiveP ? "Stop 9:16" : "Vertical Stream"}
-          </button>
+            {recOn ? (
+              <div className="grid grid-cols-5 gap-1">
+                <button
+                  onClick={() => api.stopRecording().then(() => { reloadAll(); showToast("Recording saved"); })}
+                  className="col-span-3 py-1.5 app-btn-danger font-semibold flex items-center justify-center gap-1"
+                >
+                  <Square className="w-3 h-3" /> Stop Rec
+                </button>
+                <button
+                  onClick={() => (recPaused ? api.resumeRecording() : api.pauseRecording())}
+                  className="col-span-2 py-1.5 app-btn flex items-center justify-center gap-1"
+                >
+                  {recPaused ? <Play className="w-3 h-3" /> : <Pause className="w-3 h-3" />}
+                  {recPaused ? "Res" : "Pause"}
+                </button>
+              </div>
+            ) : (
+              <button
+                onClick={() => api.startRecording({ orientation: editOrient, scene_id: activeScene.id }).then(() => showToast("Recording started")).catch((e) => showToast(e.message))}
+                className="w-full py-1.5 app-btn font-medium flex items-center justify-center gap-1.5"
+              >
+                <Circle className="w-3 h-3 text-[#ef4444] fill-[#ef4444]" /> Start Recording
+              </button>
+            )}
 
-          <button
-            onClick={() => { reloadAll(); setShowRecordings(true); }}
-            className="w-full py-1.5 rounded-lg bg-white/[0.04] border border-white/[0.08] hover:border-sky-400/50 text-slate-200 flex items-center justify-center gap-1.5"
-          >
-            <Film className="w-3.5 h-3.5 text-sky-400" /> Recordings &amp; Compress
-          </button>
+            <button
+              onClick={() =>
+                (stLiveP ? api.stopStream("portrait") : api.startStream("portrait", portScene.id))
+                  .then(() => showToast(stLiveP ? "9:16 Stream Stopped" : "9:16 Vertical LIVE"))
+                  .catch((e) => showToast(e.message))
+              }
+              className={`w-full py-1.5 flex items-center justify-center gap-1.5 ${stLiveP ? "app-btn-danger" : "app-btn"}`}
+            >
+              <Smartphone className="w-3.5 h-3.5" /> {stLiveP ? "Stop Vertical" : "Vertical Stream"}
+            </button>
 
-          <div className="mt-auto flex items-center justify-between text-[10px] text-slate-500 pt-1">
-            <span>{wsOk ? "● Realtime WS" : "○ Reconnecting..."}</span>
-            <span>{desktop ? "Desktop Native" : "Web Console"}</span>
+            <button
+              onClick={() => { reloadAll(); setShowRecordings(true); }}
+              className="w-full py-1.5 app-btn flex items-center justify-center gap-1.5"
+            >
+              <Film className="w-3.5 h-3.5 text-[#60a5fa]" /> Recordings
+            </button>
+
+            <button onClick={() => setShowSettings(true)} className="w-full py-1.5 app-btn flex items-center justify-center gap-1.5">
+              <Settings className="w-3.5 h-3.5" /> Settings
+            </button>
           </div>
         </div>
       </section>
+
+      {/* 6. Native OBS-Style Bottom Status Bar (22px) */}
+      <footer className="h-[22px] px-2.5 bg-[#1b1e24] border-t border-[#111317] flex items-center justify-between text-[10px] font-mono text-[#9aa1ae] shrink-0">
+        <div className="flex items-center gap-3">
+          <span className={wsOk ? "text-[#4ade80]" : "text-[#f87171]"}>
+            {wsOk ? "● Connected" : "○ Disconnected"}
+          </span>
+          <span>
+            LIVE:{" "}
+            <strong className={stLiveL || stLiveP ? "text-[#f87171]" : "text-[#cfd5e0]"}>
+              {fmtDuration(Math.max(status?.streaming.landscape.duration_sec || 0, status?.streaming.portrait.duration_sec || 0))}
+            </strong>
+          </span>
+          <span>
+            REC:{" "}
+            <strong className={recOn ? "text-[#f87171]" : "text-[#cfd5e0]"}>
+              {fmtDuration(status?.recording.duration_sec || 0)}
+            </strong>
+          </span>
+          <span>
+            Drops: {(status?.streaming.landscape.dropped_frames || 0) + (status?.streaming.portrait.dropped_frames || 0)}
+          </span>
+          <span>
+            Bitrate: {Math.round(Math.max(status?.streaming.landscape.bitrate_kbps || 0, status?.streaming.portrait.bitrate_kbps || 0))} kb/s
+          </span>
+        </div>
+
+        <div className="flex items-center gap-3">
+          <span>CPU: {status?.system.cpu_percent.toFixed(1) ?? "0.0"}%</span>
+          <span>RAM: {Math.round(status?.system.ram_used_mb ?? 0)} MB</span>
+          {storage && (
+            <span className={storage.warning_level === "ok" ? "" : "text-amber-400"}>
+              <HardDrive className="w-2.5 h-2.5 inline mr-1" />
+              {storage.free_gb.toFixed(1)} GB free
+            </span>
+          )}
+          <span className="text-[#cfd5e0]">
+            {status?.capture.actual_fps.toFixed(1) ?? "0.0"} / {status?.capture.target_fps ?? 60} FPS
+          </span>
+        </div>
+      </footer>
+
+      {ctxMenu && <ContextMenu x={ctxMenu.x} y={ctxMenu.y} items={ctxMenu.items} onClose={() => setCtxMenu(null)} />}
 
       {showRecordings && (
         <RecordingsModal
@@ -1146,6 +1477,10 @@ function StudioApp() {
 
       {desktop && showAudioRouter && local && (
         <AudioRouterModal audio={local.audio} onToast={showToast} onClose={() => setShowAudioRouter(false)} />
+      )}
+
+      {desktop && showChatHudModal && local && (
+        <ChatHudModal hud={local.hud} onToast={showToast} onClose={() => setShowChatHudModal(false)} />
       )}
 
       {desktop && showShortcuts && local && (

@@ -52,7 +52,7 @@ async def lifespan(app: FastAPI):
     engine.shutdown()
 
 
-app = FastAPI(title="FrameLink", version="1.1.0", lifespan=lifespan)
+app = FastAPI(title="FrameLink", version="1.2.0", lifespan=lifespan)
 
 app.add_middleware(
     CORSMiddleware,
@@ -64,7 +64,7 @@ app.add_middleware(
 
 @app.get("/api/health")
 def health() -> dict[str, Any]:
-    return {"ok": True, "product": "FrameLink", "version": "1.1.0", "capture_running": engine.get_status()["capture"]["running"]}
+    return {"ok": True, "product": "FrameLink", "version": "1.2.0", "capture_running": engine.get_status()["capture"]["running"]}
 
 
 @app.get("/download/FrameLinkSetup.exe")

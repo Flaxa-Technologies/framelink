@@ -182,17 +182,33 @@ export interface LocalHotkeyAction {
   raw: string;
 }
 
+export interface HudConfig {
+  visible: boolean;
+  locked: boolean;
+  opacity: number;
+  bg_color: string;
+  msg_bg_color: string;
+  msg_bg_opacity: number;
+  text_color: string;
+  author_color: string;
+  use_custom_author_color: boolean;
+  border_color: string;
+  show_border: boolean;
+  text_shadow: boolean;
+  font_size: number;
+  font_bold: boolean;
+  compact: boolean;
+  show_badges: boolean;
+  show_stats: boolean;
+  align: "left" | "right";
+  corner_radius: number;
+}
+
 export interface LocalState {
   app_version: string;
   server_addr: string;
   first_run: boolean;
-  hud: {
-    visible: boolean;
-    locked: boolean;
-    opacity: number;
-    font_size: number;
-    show_stats: boolean;
-  };
+  hud: HudConfig;
   audio: LocalAudioState;
   updater: LocalUpdaterState;
   ubuntu_setup: LocalUbuntuSetupState;

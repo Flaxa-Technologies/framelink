@@ -204,8 +204,22 @@ pub struct ClientPrefs {
     pub chat_platform: String,
     pub chat_target: String,
     pub chat_hud_opacity: f32,
+    pub chat_hud_bg_color: String,
+    pub chat_hud_msg_bg_color: String,
+    pub chat_hud_msg_bg_opacity: f32,
+    pub chat_hud_text_color: String,
+    pub chat_hud_author_color: String,
+    pub chat_hud_use_custom_author_color: bool,
+    pub chat_hud_border_color: String,
+    pub chat_hud_show_border: bool,
+    pub chat_hud_text_shadow: bool,
     pub chat_hud_font_size: f32,
+    pub chat_hud_font_bold: bool,
+    pub chat_hud_compact: bool,
+    pub chat_hud_show_badges: bool,
     pub chat_hud_show_stats: bool,
+    pub chat_hud_align: String,
+    pub chat_hud_corner_radius: f32,
 }
 
 pub fn load_client_prefs(path: &Path) -> ClientPrefs {
@@ -223,9 +237,23 @@ pub fn load_client_prefs(path: &Path) -> ClientPrefs {
         preview_fps: 20,
         chat_platform: "youtube".into(),
         chat_target: String::new(),
-        chat_hud_opacity: 0.72,
+        chat_hud_opacity: 0.55,
+        chat_hud_bg_color: "#0d1016".into(),
+        chat_hud_msg_bg_color: "#000000".into(),
+        chat_hud_msg_bg_opacity: 0.25,
+        chat_hud_text_color: "#f3f4f6".into(),
+        chat_hud_author_color: "#38bdf8".into(),
+        chat_hud_use_custom_author_color: false,
+        chat_hud_border_color: "#3b82f6".into(),
+        chat_hud_show_border: false,
+        chat_hud_text_shadow: true,
         chat_hud_font_size: 14.0,
+        chat_hud_font_bold: false,
+        chat_hud_compact: false,
+        chat_hud_show_badges: true,
         chat_hud_show_stats: true,
+        chat_hud_align: "left".into(),
+        chat_hud_corner_radius: 6.0,
     };
     let Ok(raw) = std::fs::read_to_string(path) else {
         return prefs;
@@ -265,15 +293,37 @@ pub fn load_client_prefs(path: &Path) -> ClientPrefs {
                 "chat_target" => prefs.chat_target = val.to_string(),
                 "chat_hud_opacity" => {
                     if let Ok(o) = val.parse::<f32>() {
-                        prefs.chat_hud_opacity = o.clamp(0.15, 0.98);
+                        prefs.chat_hud_opacity = o.clamp(0.0, 1.0);
                     }
                 }
+                "chat_hud_bg_color" if !val.is_empty() => prefs.chat_hud_bg_color = val.to_string(),
+                "chat_hud_msg_bg_color" if !val.is_empty() => prefs.chat_hud_msg_bg_color = val.to_string(),
+                "chat_hud_msg_bg_opacity" => {
+                    if let Ok(o) = val.parse::<f32>() {
+                        prefs.chat_hud_msg_bg_opacity = o.clamp(0.0, 1.0);
+                    }
+                }
+                "chat_hud_text_color" if !val.is_empty() => prefs.chat_hud_text_color = val.to_string(),
+                "chat_hud_author_color" if !val.is_empty() => prefs.chat_hud_author_color = val.to_string(),
+                "chat_hud_use_custom_author_color" => prefs.chat_hud_use_custom_author_color = val == "true",
+                "chat_hud_border_color" if !val.is_empty() => prefs.chat_hud_border_color = val.to_string(),
+                "chat_hud_show_border" => prefs.chat_hud_show_border = val == "true",
+                "chat_hud_text_shadow" => prefs.chat_hud_text_shadow = val != "false",
                 "chat_hud_font_size" => {
                     if let Ok(s) = val.parse::<f32>() {
-                        prefs.chat_hud_font_size = s.clamp(10.0, 26.0);
+                        prefs.chat_hud_font_size = s.clamp(10.0, 28.0);
                     }
                 }
+                "chat_hud_font_bold" => prefs.chat_hud_font_bold = val == "true",
+                "chat_hud_compact" => prefs.chat_hud_compact = val == "true",
+                "chat_hud_show_badges" => prefs.chat_hud_show_badges = val != "false",
                 "chat_hud_show_stats" => prefs.chat_hud_show_stats = val != "false",
+                "chat_hud_align" if val == "left" || val == "right" => prefs.chat_hud_align = val.to_string(),
+                "chat_hud_corner_radius" => {
+                    if let Ok(r) = val.parse::<f32>() {
+                        prefs.chat_hud_corner_radius = r.clamp(0.0, 16.0);
+                    }
+                }
                 other => {
                     if let Some(scene_id) = other.strip_prefix("scene_key_") {
                         if let Some(c) = KeyCombo::deserialize(val) {
@@ -299,7 +349,7 @@ pub fn load_client_prefs(path: &Path) -> ClientPrefs {
 
 pub fn save_client_prefs(path: &Path, prefs: &ClientPrefs) {
     let mut out = format!(
-        "server={}\nmic_device={}\nloopback_device={}\nhdmi_target_device={}\nsend_desktop_to_ubuntu={}\nmic_noise_gate_db={:.0}\ndock_height={:.0}\npreview_fps={}\nchat_platform={}\nchat_target={}\nchat_hud_opacity={:.2}\nchat_hud_font_size={:.0}\nchat_hud_show_stats={}\n",
+        "server={}\nmic_device={}\nloopback_device={}\nhdmi_target_device={}\nsend_desktop_to_ubuntu={}\nmic_noise_gate_db={:.0}\ndock_height={:.0}\npreview_fps={}\nchat_platform={}\nchat_target={}\nchat_hud_opacity={:.2}\nchat_hud_bg_color={}\nchat_hud_msg_bg_color={}\nchat_hud_msg_bg_opacity={:.2}\nchat_hud_text_color={}\nchat_hud_author_color={}\nchat_hud_use_custom_author_color={}\nchat_hud_border_color={}\nchat_hud_show_border={}\nchat_hud_text_shadow={}\nchat_hud_font_size={:.0}\nchat_hud_font_bold={}\nchat_hud_compact={}\nchat_hud_show_badges={}\nchat_hud_show_stats={}\nchat_hud_align={}\nchat_hud_corner_radius={:.0}\n",
         prefs.server_addr.trim(),
         prefs.mic_device,
         prefs.loopback_device,
@@ -311,8 +361,22 @@ pub fn save_client_prefs(path: &Path, prefs: &ClientPrefs) {
         prefs.chat_platform,
         prefs.chat_target,
         prefs.chat_hud_opacity,
+        prefs.chat_hud_bg_color,
+        prefs.chat_hud_msg_bg_color,
+        prefs.chat_hud_msg_bg_opacity,
+        prefs.chat_hud_text_color,
+        prefs.chat_hud_author_color,
+        prefs.chat_hud_use_custom_author_color,
+        prefs.chat_hud_border_color,
+        prefs.chat_hud_show_border,
+        prefs.chat_hud_text_shadow,
         prefs.chat_hud_font_size,
-        prefs.chat_hud_show_stats
+        prefs.chat_hud_font_bold,
+        prefs.chat_hud_compact,
+        prefs.chat_hud_show_badges,
+        prefs.chat_hud_show_stats,
+        prefs.chat_hud_align,
+        prefs.chat_hud_corner_radius
     );
     for act in ShortcutAction::ALL {
         let v = prefs

@@ -1,18 +1,31 @@
 import React, { useEffect, useRef, useState } from "react";
 import {
+  AlignHorizontalJustifyCenter,
+  AlignVerticalJustifyCenter,
+  ArrowDown,
+  ArrowDownToLine,
+  ArrowUp,
+  ArrowUpToLine,
+  Copy,
   Crosshair,
   Eye,
   EyeOff,
   Grid2x2,
+  Lock,
   Maximize2,
+  Plus,
   RefreshCw,
+  RotateCcw,
   Sliders,
   StretchHorizontal,
+  Trash2,
+  Unlock,
   ZoomIn,
   ZoomOut,
 } from "lucide-react";
 import { serverUrl } from "../api";
 import type { Scene, SceneSource, StreamToolsStatus } from "../types";
+import { ContextMenu, type ContextMenuItem } from "./ContextMenu";
 
 interface Props {
   scene: Scene;
@@ -25,6 +38,10 @@ interface Props {
   streamTools?: StreamToolsStatus;
   onSelectSource: (id: string | null) => void;
   onUpdateSource: (id: string, patch: Partial<SceneSource>) => void;
+  onAddSource: (type: SceneSource["type"]) => void;
+  onDuplicateSource: (id: string) => void;
+  onDeleteSource: (id: string) => void;
+  onMoveSourceZ: (id: string, dir: 1 | -1 | "top" | "bottom") => void;
   onOpenInspector: () => void;
   onRefreshCapture: () => void;
   onTogglePreview: () => void;
@@ -42,6 +59,10 @@ export const CanvasStage: React.FC<Props> = ({
   streamTools,
   onSelectSource,
   onUpdateSource,
+  onAddSource,
+  onDuplicateSource,
+  onDeleteSource,
+  onMoveSourceZ,
   onOpenInspector,
   onRefreshCapture,
   onTogglePreview,
@@ -51,6 +72,7 @@ export const CanvasStage: React.FC<Props> = ({
   const [box, setBox] = useState({ w: 800, h: 450 });
   const [zoom, setZoom] = useState<number | null>(null);
   const [guides, setGuides] = useState(false);
+  const [ctxMenu, setCtxMenu] = useState<{ x: number; y: number; items: ContextMenuItem[] } | null>(null);
   const [drag, setDrag] = useState<{
     id: string;
     mode: "move" | "resize";
@@ -76,7 +98,7 @@ export const CanvasStage: React.FC<Props> = ({
     return () => ro.disconnect();
   }, []);
 
-  const fitScale = Math.max(0.08, Math.min((box.w - 32) / cw, (box.h - 32) / ch));
+  const fitScale = Math.max(0.08, Math.min((box.w - 28) / cw, (box.h - 28) / ch));
   const scale = zoom ?? fitScale;
   const dispW = Math.round(cw * scale);
   const dispH = Math.round(ch * scale);
@@ -107,24 +129,35 @@ export const CanvasStage: React.FC<Props> = ({
   const sortedSources = [...(scene.sources || [])].sort((a, b) => (a.z_index || 0) - (b.z_index || 0));
   const sel = sortedSources.find((s) => s.id === selectedSourceId) || null;
 
-  const transformSelected = (kind: "fit" | "stretch" | "center") => {
-    if (!sel) return;
+  const transformSource = (
+    target: SceneSource | null,
+    kind: "fit" | "stretch" | "center" | "center-h" | "center-v" | "reset"
+  ) => {
+    if (!target) return;
     if (kind === "stretch") {
-      onUpdateSource(sel.id, { x: 0, y: 0, width: cw, height: ch });
+      onUpdateSource(target.id, { x: 0, y: 0, width: cw, height: ch });
     } else if (kind === "center") {
-      onUpdateSource(sel.id, {
-        x: Math.round((cw - sel.width) / 2),
-        y: Math.round((ch - sel.height) / 2),
+      onUpdateSource(target.id, {
+        x: Math.round((cw - target.width) / 2),
+        y: Math.round((ch - target.height) / 2),
       });
+    } else if (kind === "center-h") {
+      onUpdateSource(target.id, { x: Math.round((cw - target.width) / 2) });
+    } else if (kind === "center-v") {
+      onUpdateSource(target.id, { y: Math.round((ch - target.height) / 2) });
+    } else if (kind === "reset") {
+      const w = target.type === "hdmi" || target.type === "background" ? cw : target.type === "text" ? 420 : 640;
+      const h = target.type === "hdmi" || target.type === "background" ? ch : target.type === "text" ? 90 : 360;
+      onUpdateSource(target.id, { x: 0, y: 0, width: w, height: h, opacity: 1 });
     } else {
-      const ar = sel.width > 0 && sel.height > 0 ? sel.width / sel.height : 16 / 9;
+      const ar = target.width > 0 && target.height > 0 ? target.width / target.height : 16 / 9;
       let nw = cw;
       let nh = Math.round(cw / ar);
       if (nh > ch) {
         nh = ch;
         nw = Math.round(ch * ar);
       }
-      onUpdateSource(sel.id, {
+      onUpdateSource(target.id, {
         x: Math.round((cw - nw) / 2),
         y: Math.round((ch - nh) / 2),
         width: nw,
@@ -133,25 +166,91 @@ export const CanvasStage: React.FC<Props> = ({
     }
   };
 
+  const openSourceContextMenu = (e: React.MouseEvent, src: SceneSource) => {
+    if (!interactive) return;
+    e.preventDefault();
+    e.stopPropagation();
+    onSelectSource(src.id);
+    setCtxMenu({
+      x: e.clientX,
+      y: e.clientY,
+      items: [
+        { label: `Properties — ${src.name}`, icon: <Sliders className="w-3.5 h-3.5" />, onClick: onOpenInspector },
+        { divider: true },
+        { label: "Fit to Screen", shortcut: "Ctrl+F", icon: <Maximize2 className="w-3.5 h-3.5" />, onClick: () => transformSource(src, "fit") },
+        { label: "Stretch to Screen", shortcut: "Ctrl+S", icon: <StretchHorizontal className="w-3.5 h-3.5" />, onClick: () => transformSource(src, "stretch") },
+        { label: "Center to Screen", shortcut: "Ctrl+D", icon: <Crosshair className="w-3.5 h-3.5" />, onClick: () => transformSource(src, "center") },
+        { label: "Center Horizontally", icon: <AlignHorizontalJustifyCenter className="w-3.5 h-3.5" />, onClick: () => transformSource(src, "center-h") },
+        { label: "Center Vertically", icon: <AlignVerticalJustifyCenter className="w-3.5 h-3.5" />, onClick: () => transformSource(src, "center-v") },
+        { label: "Reset Transform", icon: <RotateCcw className="w-3.5 h-3.5" />, onClick: () => transformSource(src, "reset") },
+        { divider: true },
+        { label: "Bring to Front", icon: <ArrowUpToLine className="w-3.5 h-3.5" />, onClick: () => onMoveSourceZ(src.id, "top") },
+        { label: "Move Up", icon: <ArrowUp className="w-3.5 h-3.5" />, onClick: () => onMoveSourceZ(src.id, 1) },
+        { label: "Move Down", icon: <ArrowDown className="w-3.5 h-3.5" />, onClick: () => onMoveSourceZ(src.id, -1) },
+        { label: "Send to Back", icon: <ArrowDownToLine className="w-3.5 h-3.5" />, onClick: () => onMoveSourceZ(src.id, "bottom") },
+        { divider: true },
+        {
+          label: src.enabled ? "Hide Source" : "Show Source",
+          icon: src.enabled ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />,
+          onClick: () => onUpdateSource(src.id, { enabled: !src.enabled }),
+        },
+        {
+          label: src.locked ? "Unlock Transform" : "Lock Transform",
+          icon: src.locked ? <Unlock className="w-3.5 h-3.5" /> : <Lock className="w-3.5 h-3.5" />,
+          onClick: () => onUpdateSource(src.id, { locked: !src.locked }),
+        },
+        { label: "Duplicate Source", icon: <Copy className="w-3.5 h-3.5" />, onClick: () => onDuplicateSource(src.id) },
+        { divider: true },
+        { label: "Remove Source", danger: true, icon: <Trash2 className="w-3.5 h-3.5" />, onClick: () => onDeleteSource(src.id) },
+      ],
+    });
+  };
+
+  const openCanvasContextMenu = (e: React.MouseEvent) => {
+    if (!interactive) return;
+    e.preventDefault();
+    e.stopPropagation();
+    setCtxMenu({
+      x: e.clientX,
+      y: e.clientY,
+      items: [
+        { label: "Add Image Overlay", icon: <Plus className="w-3.5 h-3.5" />, onClick: () => onAddSource("image") },
+        { label: "Add Text Overlay", icon: <Plus className="w-3.5 h-3.5" />, onClick: () => onAddSource("text") },
+        { label: "Add Browser Source", icon: <Plus className="w-3.5 h-3.5" />, onClick: () => onAddSource("browser") },
+        { label: "Add Video Overlay", icon: <Plus className="w-3.5 h-3.5" />, onClick: () => onAddSource("video") },
+        { divider: true },
+        { label: "Zoom: Fit to Window", icon: <Maximize2 className="w-3.5 h-3.5" />, onClick: () => setZoom(null) },
+        { label: "Zoom: 50%", icon: <ZoomOut className="w-3.5 h-3.5" />, onClick: () => setZoom(0.5) },
+        { label: "Zoom: 100%", icon: <ZoomIn className="w-3.5 h-3.5" />, onClick: () => setZoom(1.0) },
+        { divider: true },
+        { label: guides ? "Hide Safe Guides" : "Show Safe Guides", icon: <Grid2x2 className="w-3.5 h-3.5" />, onClick: () => setGuides((g) => !g) },
+        { label: previewEnabled ? "Pause Live Preview" : "Enable Live Preview", icon: previewEnabled ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />, onClick: onTogglePreview },
+        { label: "Refresh Capture Card (Stream-Safe)", icon: <RefreshCw className="w-3.5 h-3.5" />, onClick: onRefreshCapture },
+      ],
+    });
+  };
+
   return (
-    <div className="flex flex-col flex-1 min-w-0 min-h-0 bg-[#080a0f]">
+    <div className="flex flex-col flex-1 min-w-0 min-h-0 bg-[#14161a]">
       {/* Viewport Stage */}
       <div
         ref={containerRef}
         onClick={() => interactive && onSelectSource(null)}
-        className="relative flex-1 min-h-0 flex items-center justify-center overflow-auto select-none"
-        style={{
-          backgroundImage:
-            "radial-gradient(circle at 1px 1px, rgba(148,163,184,0.08) 1px, transparent 0)",
-          backgroundSize: "20px 20px",
+        onContextMenu={openCanvasContextMenu}
+        onWheel={(e) => {
+          if (!interactive || !e.ctrlKey) return;
+          e.preventDefault();
+          const cur = zoom ?? fitScale;
+          setZoom(Math.max(0.15, Math.min(2.0, cur + (e.deltaY < 0 ? 0.08 : -0.08))));
         }}
+        className="relative flex-1 min-h-0 flex items-center justify-center overflow-auto select-none bg-[#121418]"
       >
         <div
-          className="relative shadow-2xl border border-[#243047] overflow-hidden shrink-0"
+          className="relative shadow-[0_0_0_1px_#2f3540,0_12px_32px_rgba(0,0,0,0.65)] overflow-hidden shrink-0"
           style={{
             width: dispW,
             height: dispH,
-            backgroundColor: scene.background_color || "#090b0f",
+            backgroundColor: scene.background_color || "#0b0c10",
           }}
         >
           {sortedSources.map((src) => {
@@ -170,8 +269,9 @@ export const CanvasStage: React.FC<Props> = ({
                   e.stopPropagation();
                   onSelectSource(src.id);
                 }}
+                onContextMenu={(e) => openSourceContextMenu(e, src)}
                 onPointerDown={(e) => {
-                  if (!interactive || src.locked) return;
+                  if (!interactive || src.locked || e.button !== 0) return;
                   e.stopPropagation();
                   onSelectSource(src.id);
                   setDrag({
@@ -194,7 +294,7 @@ export const CanvasStage: React.FC<Props> = ({
                   opacity: src.opacity ?? 1,
                   cursor: interactive && !src.locked ? "move" : "default",
                 }}
-                className={isSel ? "ring-2 ring-sky-400" : ""}
+                className={isSel ? "outline outline-2 outline-[#ef4444]" : ""}
               >
                 {src.type === "hdmi" ? (
                   captureRunning && previewEnabled ? (
@@ -205,8 +305,8 @@ export const CanvasStage: React.FC<Props> = ({
                       className="w-full h-full object-cover pointer-events-none"
                     />
                   ) : (
-                    <div className="w-full h-full flex flex-col items-center justify-center bg-[#0c1018] text-slate-500 text-xs gap-2">
-                      <span>{captureRunning ? "Preview Paused" : "Capture Signal Offline"}</span>
+                    <div className="w-full h-full flex flex-col items-center justify-center bg-[#0f1115] text-[#6d7686] text-xs gap-1.5">
+                      <span>{captureRunning ? "Preview Paused" : "No Capture Signal"}</span>
                     </div>
                   )
                 ) : src.type === "image" || src.type === "background" || src.type === "browser" ? (
@@ -218,8 +318,8 @@ export const CanvasStage: React.FC<Props> = ({
                       className="w-full h-full object-fill pointer-events-none"
                     />
                   ) : (
-                    <div className="w-full h-full flex items-center justify-center bg-slate-900/70 border border-dashed border-sky-500/40 text-[11px] text-sky-300">
-                      {src.name} (configure in Inspector)
+                    <div className="w-full h-full flex items-center justify-center bg-[#181b22]/80 border border-dashed border-[#4b83d6]/60 text-[11px] text-[#93c5fd]">
+                      {src.name} (double-click or right-click → Properties)
                     </div>
                   )
                 ) : src.type === "text" ? (
@@ -231,7 +331,7 @@ export const CanvasStage: React.FC<Props> = ({
                       fontWeight: 700,
                       backgroundColor: src.box_enabled !== false && src.bg_color ? src.bg_color : "transparent",
                       padding: Math.max(2, Math.round((src.box_padding ?? 10) * scale)),
-                      borderRadius: 6,
+                      borderRadius: 4,
                       whiteSpace: "pre-wrap",
                       lineHeight: 1.2,
                     }}
@@ -239,7 +339,7 @@ export const CanvasStage: React.FC<Props> = ({
                     {src.text || "LIVE"}
                   </div>
                 ) : (
-                  <div className="w-full h-full flex items-center justify-center bg-indigo-950/75 border border-indigo-400/40 text-xs text-indigo-200">
+                  <div className="w-full h-full flex items-center justify-center bg-[#1e2230]/85 border border-[#4b5563] text-xs text-[#cbd5e1]">
                     {src.name} ({src.type})
                   </div>
                 )}
@@ -247,6 +347,7 @@ export const CanvasStage: React.FC<Props> = ({
                 {isSel && !src.locked && (
                   <div
                     onPointerDown={(e) => {
+                      if (e.button !== 0) return;
                       e.stopPropagation();
                       setDrag({
                         id: src.id,
@@ -259,72 +360,70 @@ export const CanvasStage: React.FC<Props> = ({
                         origH: src.height,
                       });
                     }}
-                    className="absolute right-0 bottom-0 w-3.5 h-3.5 bg-sky-400 border border-[#090b10] cursor-nwse-resize"
+                    className="absolute right-0 bottom-0 w-3 h-3 bg-[#ef4444] border border-white cursor-nwse-resize"
                   />
                 )}
               </div>
             );
           })}
 
-          {/* Safe Rule-of-Thirds Guides */}
           {guides && (
             <div className="absolute inset-0 pointer-events-none">
               <div className="absolute top-0 bottom-0 left-1/3 w-px bg-white/15" />
               <div className="absolute top-0 bottom-0 left-2/3 w-px bg-white/15" />
               <div className="absolute left-0 right-0 top-1/3 h-px bg-white/15" />
               <div className="absolute left-0 right-0 top-2/3 h-px bg-white/15" />
+              <div className="absolute inset-[5%] border border-dashed border-white/15" />
             </div>
           )}
 
-          {/* Live Stream Tools Visual Mirror */}
           {streamTools?.privacy_shield && (
-            <div className="absolute inset-0 bg-[#080a10]/95 flex flex-col items-center justify-center pointer-events-none">
-              <div className="text-red-400 font-bold tracking-wider text-xl">{streamTools.privacy_text || "SCREEN HIDDEN"}</div>
-              <div className="text-slate-400 text-xs mt-1">Privacy Shield Active on Broadcast</div>
+            <div className="absolute inset-0 bg-[#0c0e12]/95 flex flex-col items-center justify-center pointer-events-none">
+              <div className="text-[#ef4444] font-bold tracking-wider text-xl">{streamTools.privacy_text || "SCREEN HIDDEN"}</div>
+              <div className="text-[#9aa1ae] text-xs mt-1">Privacy Shield Active on Broadcast</div>
             </div>
           )}
           {!streamTools?.privacy_shield && streamTools?.brb_active && (
-            <div className="absolute inset-0 bg-[#0b101c]/95 flex flex-col items-center justify-center pointer-events-none">
-              <div className="text-amber-400 font-bold tracking-wider text-2xl">{streamTools.brb_text || "BE RIGHT BACK"}</div>
-              <div className="text-slate-400 text-xs mt-1">Stream Stays Live</div>
+            <div className="absolute inset-0 bg-[#11151d]/95 flex flex-col items-center justify-center pointer-events-none">
+              <div className="text-[#f59e0b] font-bold tracking-wider text-2xl">{streamTools.brb_text || "BE RIGHT BACK"}</div>
+              <div className="text-[#9aa1ae] text-xs mt-1">Broadcast Stays Live</div>
             </div>
           )}
           {!streamTools?.privacy_shield && !streamTools?.brb_active && streamTools?.countdown_active && streamTools.countdown_remaining_sec > 0 && (
             streamTools.countdown_fullscreen ? (
-              <div className="absolute inset-0 bg-[#0a0e18]/92 flex flex-col items-center justify-center pointer-events-none">
-                <div className="text-sky-400 font-semibold tracking-widest text-sm uppercase">{streamTools.countdown_label}</div>
+              <div className="absolute inset-0 bg-[#101319]/92 flex flex-col items-center justify-center pointer-events-none">
+                <div className="text-[#60a5fa] font-semibold tracking-widest text-sm uppercase">{streamTools.countdown_label}</div>
                 <div className="font-mono font-bold text-5xl text-white mt-2">
                   {String(Math.floor(streamTools.countdown_remaining_sec / 60)).padStart(2, "0")}:
                   {String(streamTools.countdown_remaining_sec % 60).padStart(2, "0")}
                 </div>
               </div>
             ) : (
-              <div className="absolute top-3 left-3 px-3 py-1.5 rounded-lg bg-[#0f172a]/90 border border-sky-400/60 font-mono text-xs text-white pointer-events-none">
+              <div className="absolute top-2.5 left-2.5 px-2.5 py-1 rounded-[3px] bg-[#161920]/90 border border-[#3b82f6]/60 font-mono text-xs text-white pointer-events-none">
                 {streamTools.countdown_label} · {String(Math.floor(streamTools.countdown_remaining_sec / 60)).padStart(2, "0")}:
                 {String(streamTools.countdown_remaining_sec % 60).padStart(2, "0")}
               </div>
             )
           )}
           {!streamTools?.privacy_shield && !streamTools?.brb_active && streamTools?.banner_active && streamTools.banner_text && (
-            <div className="absolute left-3 bottom-3 max-w-[85%] px-3 py-1.5 rounded-md bg-[#0b111e]/90 border-l-4 border-sky-400 text-xs font-semibold text-slate-100 truncate pointer-events-none">
+            <div className="absolute left-2.5 bottom-2.5 max-w-[85%] px-2.5 py-1 rounded-[3px] bg-[#14171d]/90 border-l-4 border-[#3b82f6] text-xs font-semibold text-white truncate pointer-events-none">
               {streamTools.banner_text}
             </div>
           )}
 
-          {/* Orientation badge */}
-          <div className="absolute top-2 right-2 px-2 py-0.5 rounded bg-black/60 text-[10px] font-mono text-slate-300 border border-white/10 pointer-events-none">
+          <div className="absolute top-1.5 right-1.5 px-1.5 py-0.5 rounded-[2px] bg-black/65 text-[10px] font-mono text-[#cbd2de] border border-white/10 pointer-events-none">
             {orientation === "portrait" ? "9:16" : "16:9"} · {cw}×{ch}
           </div>
         </div>
       </div>
 
-      {/* Stage Control Strip */}
+      {/* Compact OBS-Style Viewport Action Bar */}
       {interactive && (
-        <div className="h-9 px-3 bg-[#0e121b] border-t border-[#1d2638] flex items-center justify-between gap-2 text-xs">
-          <div className="flex items-center gap-1.5">
+        <div className="h-7 px-2 bg-[#22252b] border-t border-[#14161a] flex items-center justify-between gap-2 text-[11px] shrink-0">
+          <div className="flex items-center gap-1">
             <button
               onClick={() => setZoom(Math.max(0.15, (zoom ?? fitScale) - 0.1))}
-              className="p-1 rounded hover:bg-[#1a2233] text-slate-300"
+              className="p-1 rounded-[2px] hover:bg-[#323742] text-[#cbd2de]"
               title="Zoom Out"
             >
               <ZoomOut className="w-3.5 h-3.5" />
@@ -332,41 +431,40 @@ export const CanvasStage: React.FC<Props> = ({
             <select
               value={zoom === null ? "fit" : String(Math.round(zoom * 100))}
               onChange={(e) => setZoom(e.target.value === "fit" ? null : Number(e.target.value) / 100)}
-              className="bg-[#141a27] border border-[#253149] rounded px-1.5 py-0.5 text-[11px] text-slate-200"
+              className="studio-input px-1.5 py-0.5 text-[11px]"
             >
-              <option value="fit">Fit Window</option>
+              <option value="fit">Scale to Window</option>
               <option value="25">25%</option>
               <option value="50">50%</option>
               <option value="75">75%</option>
               <option value="100">100%</option>
+              <option value="150">150%</option>
             </select>
             <button
-              onClick={() => setZoom(Math.min(1.5, (zoom ?? fitScale) + 0.1))}
-              className="p-1 rounded hover:bg-[#1a2233] text-slate-300"
+              onClick={() => setZoom(Math.min(2.0, (zoom ?? fitScale) + 0.1))}
+              className="p-1 rounded-[2px] hover:bg-[#323742] text-[#cbd2de]"
               title="Zoom In"
             >
               <ZoomIn className="w-3.5 h-3.5" />
             </button>
 
-            <div className="w-px h-4 bg-[#1f293d] mx-1" />
+            <div className="w-px h-3.5 bg-[#343944] mx-1" />
 
             <select
               value={previewFps}
               onChange={(e) => onChangePreviewFps(Number(e.target.value))}
-              className="bg-[#141a27] border border-[#253149] rounded px-1.5 py-0.5 text-[11px] text-slate-200"
-              title="Browser preview FPS"
+              className="studio-input px-1.5 py-0.5 text-[11px]"
+              title="Preview framerate"
             >
               {[5, 10, 15, 20, 30, 60].map((f) => (
-                <option key={f} value={f}>{f} fps prev</option>
+                <option key={f} value={f}>{f} fps</option>
               ))}
             </select>
 
             <button
               onClick={onTogglePreview}
-              className={`flex items-center gap-1 px-2 py-0.5 rounded border text-[11px] ${
-                previewEnabled
-                  ? "bg-[#141d2e] border-[#263550] text-slate-200"
-                  : "bg-amber-950/50 border-amber-500/40 text-amber-300"
+              className={`flex items-center gap-1 px-2 py-0.5 text-[11px] app-btn ${
+                !previewEnabled ? "!border-[#d97706] !text-[#fbbf24]" : ""
               }`}
             >
               {previewEnabled ? <Eye className="w-3 h-3" /> : <EyeOff className="w-3 h-3" />}
@@ -375,10 +473,8 @@ export const CanvasStage: React.FC<Props> = ({
 
             <button
               onClick={() => setGuides((g) => !g)}
-              className={`flex items-center gap-1 px-2 py-0.5 rounded border text-[11px] ${
-                guides
-                  ? "bg-sky-950/60 border-sky-500/50 text-sky-300"
-                  : "bg-[#141a27] border-[#253149] text-slate-400"
+              className={`flex items-center gap-1 px-2 py-0.5 text-[11px] app-btn ${
+                guides ? "!bg-[#2b5ea8] !border-[#4b83d6] !text-white" : ""
               }`}
             >
               <Grid2x2 className="w-3 h-3" />
@@ -388,48 +484,38 @@ export const CanvasStage: React.FC<Props> = ({
             {!captureRunning && (
               <button
                 onClick={onRefreshCapture}
-                className="flex items-center gap-1 px-2.5 py-0.5 rounded bg-amber-600/20 border border-amber-500/50 text-amber-300 hover:bg-amber-600/30"
+                className="flex items-center gap-1 px-2 py-0.5 rounded-[3px] bg-[#92400e]/60 border border-[#f59e0b]/60 text-[#fde68a] hover:bg-[#92400e]"
               >
                 <RefreshCw className="w-3 h-3" /> Reconnect Capture
               </button>
             )}
           </div>
 
-          <div className="flex items-center gap-1.5">
+          <div className="flex items-center gap-1">
             {sel ? (
               <>
-                <span className="text-[11px] text-sky-400 font-medium mr-1 truncate max-w-[140px]">{sel.name}</span>
-                <button
-                  onClick={() => transformSelected("fit")}
-                  className="flex items-center gap-1 px-2 py-0.5 rounded bg-[#141a27] border border-[#253149] hover:border-sky-500/50 text-[11px]"
-                >
+                <span className="text-[11px] text-[#93c5fd] font-medium mr-1 truncate max-w-[140px]">{sel.name}</span>
+                <button onClick={() => transformSource(sel, "fit")} className="flex items-center gap-1 px-1.5 py-0.5 app-btn text-[11px]" title="Fit to Screen">
                   <Maximize2 className="w-3 h-3" /> Fit
                 </button>
-                <button
-                  onClick={() => transformSelected("center")}
-                  className="flex items-center gap-1 px-2 py-0.5 rounded bg-[#141a27] border border-[#253149] hover:border-sky-500/50 text-[11px]"
-                >
+                <button onClick={() => transformSource(sel, "center")} className="flex items-center gap-1 px-1.5 py-0.5 app-btn text-[11px]" title="Center">
                   <Crosshair className="w-3 h-3" /> Center
                 </button>
-                <button
-                  onClick={() => transformSelected("stretch")}
-                  className="flex items-center gap-1 px-2 py-0.5 rounded bg-[#141a27] border border-[#253149] hover:border-sky-500/50 text-[11px]"
-                >
+                <button onClick={() => transformSource(sel, "stretch")} className="flex items-center gap-1 px-1.5 py-0.5 app-btn text-[11px]" title="Stretch">
                   <StretchHorizontal className="w-3 h-3" /> Stretch
                 </button>
-                <button
-                  onClick={onOpenInspector}
-                  className="flex items-center gap-1 px-2 py-0.5 rounded bg-sky-500/20 border border-sky-400/50 text-sky-300 text-[11px]"
-                >
-                  <Sliders className="w-3 h-3" /> Inspector
+                <button onClick={onOpenInspector} className="flex items-center gap-1 px-2 py-0.5 app-btn-primary text-[11px]">
+                  <Sliders className="w-3 h-3" /> Properties
                 </button>
               </>
             ) : (
-              <span className="text-[11px] text-slate-500">Click any source to move, resize, or inspect</span>
+              <span className="text-[11px] text-[#7a8291]">Right-click canvas or source for OBS transform options</span>
             )}
           </div>
         </div>
       )}
+
+      {ctxMenu && <ContextMenu x={ctxMenu.x} y={ctxMenu.y} items={ctxMenu.items} onClose={() => setCtxMenu(null)} />}
     </div>
   );
 };

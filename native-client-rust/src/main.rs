@@ -330,8 +330,22 @@ fn main() {
         visible: false,
         locked: false,
         opacity: prefs.chat_hud_opacity,
+        bg_color: prefs.chat_hud_bg_color.clone(),
+        msg_bg_color: prefs.chat_hud_msg_bg_color.clone(),
+        msg_bg_opacity: prefs.chat_hud_msg_bg_opacity,
+        text_color: prefs.chat_hud_text_color.clone(),
+        author_color: prefs.chat_hud_author_color.clone(),
+        use_custom_author_color: prefs.chat_hud_use_custom_author_color,
+        border_color: prefs.chat_hud_border_color.clone(),
+        show_border: prefs.chat_hud_show_border,
+        text_shadow: prefs.chat_hud_text_shadow,
         font_size: prefs.chat_hud_font_size,
+        font_bold: prefs.chat_hud_font_bold,
+        compact: prefs.chat_hud_compact,
+        show_badges: prefs.chat_hud_show_badges,
         show_stats: prefs.chat_hud_show_stats,
+        align: prefs.chat_hud_align.clone(),
+        corner_radius: prefs.chat_hud_corner_radius,
     };
 
     let event_loop = EventLoopBuilder::<AppEvent>::with_user_event().build();
@@ -377,10 +391,13 @@ fn main() {
 
     let main_url = format!("http://127.0.0.1:{}/?desktop=1", ipc_port);
     let main_wb = WebViewBuilder::new_with_web_context(&mut web_ctx)
-        .with_background_color((7, 9, 14, 255))
+        .with_devtools(false)
+        .with_background_color((24, 26, 31, 255))
         .with_url(&main_url);
     #[cfg(windows)]
-    let main_wb = main_wb.with_additional_browser_args(low_ram_webview_args());
+    let main_wb = main_wb
+        .with_additional_browser_args(low_ram_webview_args())
+        .with_browser_accelerator_keys(false);
     let _main_webview = main_wb.build(&main_window).expect("Failed to initialize WebView2");
 
     let mut hud_slot: Option<(Window, WebView)> = None;
@@ -419,10 +436,14 @@ fn main() {
                             let _ = hw.set_ignore_cursor_events(h.locked);
                             let hud_url = format!("http://127.0.0.1:{}/?mode=hud&desktop=1", ipc_port);
                             let hwb = WebViewBuilder::new_with_web_context(&mut web_ctx)
+                                .with_devtools(false)
                                 .with_transparent(true)
+                                .with_background_color((0, 0, 0, 0))
                                 .with_url(&hud_url);
                             #[cfg(windows)]
-                            let hwb = hwb.with_additional_browser_args(low_ram_webview_args());
+                            let hwb = hwb
+                                .with_additional_browser_args(low_ram_webview_args())
+                                .with_browser_accelerator_keys(false);
                             if let Ok(hwv) = hwb.build(&hw) {
                                 hud_slot = Some((hw, hwv));
                             }

@@ -322,10 +322,13 @@ fn main() {
 
     let url = format!("http://127.0.0.1:{}/?mode=setup&desktop=1", port);
     let wvb = WebViewBuilder::new_with_web_context(&mut web_ctx)
-        .with_background_color((7, 9, 14, 255))
+        .with_devtools(false)
+        .with_background_color((27, 29, 34, 255))
         .with_url(&url);
     #[cfg(windows)]
-    let wvb = wvb.with_additional_browser_args(low_ram_webview_args());
+    let wvb = wvb
+        .with_additional_browser_args(low_ram_webview_args())
+        .with_browser_accelerator_keys(false);
     let _wv = wvb.build(&win).expect("Failed to initialize setup WebView2");
 
     event_loop.run(move |event, _, control_flow| {

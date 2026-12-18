@@ -31,8 +31,22 @@ pub struct HudState {
     pub visible: bool,
     pub locked: bool,
     pub opacity: f32,
+    pub bg_color: String,
+    pub msg_bg_color: String,
+    pub msg_bg_opacity: f32,
+    pub text_color: String,
+    pub author_color: String,
+    pub use_custom_author_color: bool,
+    pub border_color: String,
+    pub show_border: bool,
+    pub text_shadow: bool,
     pub font_size: f32,
+    pub font_bold: bool,
+    pub compact: bool,
+    pub show_badges: bool,
     pub show_stats: bool,
+    pub align: String,
+    pub corner_radius: f32,
 }
 
 pub struct AppRuntime {
@@ -77,8 +91,22 @@ impl AppRuntime {
         {
             let h = self.hud.lock().unwrap();
             p.chat_hud_opacity = h.opacity;
+            p.chat_hud_bg_color = h.bg_color.clone();
+            p.chat_hud_msg_bg_color = h.msg_bg_color.clone();
+            p.chat_hud_msg_bg_opacity = h.msg_bg_opacity;
+            p.chat_hud_text_color = h.text_color.clone();
+            p.chat_hud_author_color = h.author_color.clone();
+            p.chat_hud_use_custom_author_color = h.use_custom_author_color;
+            p.chat_hud_border_color = h.border_color.clone();
+            p.chat_hud_show_border = h.show_border;
+            p.chat_hud_text_shadow = h.text_shadow;
             p.chat_hud_font_size = h.font_size;
+            p.chat_hud_font_bold = h.font_bold;
+            p.chat_hud_compact = h.compact;
+            p.chat_hud_show_badges = h.show_badges;
             p.chat_hud_show_stats = h.show_stats;
+            p.chat_hud_align = h.align.clone();
+            p.chat_hud_corner_radius = h.corner_radius;
         }
         save_client_prefs(&self.prefs_path, &p);
     }
@@ -148,8 +176,22 @@ impl AppRuntime {
                 "visible": hud.visible,
                 "locked": hud.locked,
                 "opacity": hud.opacity,
+                "bg_color": hud.bg_color,
+                "msg_bg_color": hud.msg_bg_color,
+                "msg_bg_opacity": hud.msg_bg_opacity,
+                "text_color": hud.text_color,
+                "author_color": hud.author_color,
+                "use_custom_author_color": hud.use_custom_author_color,
+                "border_color": hud.border_color,
+                "show_border": hud.show_border,
+                "text_shadow": hud.text_shadow,
                 "font_size": hud.font_size,
+                "font_bold": hud.font_bold,
+                "compact": hud.compact,
+                "show_badges": hud.show_badges,
                 "show_stats": hud.show_stats,
+                "align": hud.align,
+                "corner_radius": hud.corner_radius,
             },
             "audio": {
                 "input_devices": in_devs,
@@ -260,9 +302,25 @@ pub fn start_local_ipc_server(rt: Arc<AppRuntime>) -> u16 {
                             let mut h = rt_c.hud.lock().unwrap();
                             if let Some(v) = body_json["visible"].as_bool() { h.visible = v; }
                             if let Some(v) = body_json["locked"].as_bool() { h.locked = v; }
-                            if let Some(v) = body_json["opacity"].as_f64() { h.opacity = (v as f32).clamp(0.15, 0.98); }
-                            if let Some(v) = body_json["font_size"].as_f64() { h.font_size = (v as f32).clamp(10.0, 26.0); }
+                            if let Some(v) = body_json["opacity"].as_f64() { h.opacity = (v as f32).clamp(0.0, 1.0); }
+                            if let Some(v) = body_json["bg_color"].as_str() { h.bg_color = v.to_string(); }
+                            if let Some(v) = body_json["msg_bg_color"].as_str() { h.msg_bg_color = v.to_string(); }
+                            if let Some(v) = body_json["msg_bg_opacity"].as_f64() { h.msg_bg_opacity = (v as f32).clamp(0.0, 1.0); }
+                            if let Some(v) = body_json["text_color"].as_str() { h.text_color = v.to_string(); }
+                            if let Some(v) = body_json["author_color"].as_str() { h.author_color = v.to_string(); }
+                            if let Some(v) = body_json["use_custom_author_color"].as_bool() { h.use_custom_author_color = v; }
+                            if let Some(v) = body_json["border_color"].as_str() { h.border_color = v.to_string(); }
+                            if let Some(v) = body_json["show_border"].as_bool() { h.show_border = v; }
+                            if let Some(v) = body_json["text_shadow"].as_bool() { h.text_shadow = v; }
+                            if let Some(v) = body_json["font_size"].as_f64() { h.font_size = (v as f32).clamp(10.0, 28.0); }
+                            if let Some(v) = body_json["font_bold"].as_bool() { h.font_bold = v; }
+                            if let Some(v) = body_json["compact"].as_bool() { h.compact = v; }
+                            if let Some(v) = body_json["show_badges"].as_bool() { h.show_badges = v; }
                             if let Some(v) = body_json["show_stats"].as_bool() { h.show_stats = v; }
+                            if let Some(v) = body_json["align"].as_str() {
+                                if v == "left" || v == "right" { h.align = v.to_string(); }
+                            }
+                            if let Some(v) = body_json["corner_radius"].as_f64() { h.corner_radius = (v as f32).clamp(0.0, 16.0); }
                         }
                         rt_c.persist_prefs();
                         let _ = rt_c.proxy.send_event(AppEvent::SyncHud);

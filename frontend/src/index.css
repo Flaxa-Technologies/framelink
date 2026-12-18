@@ -1,93 +1,219 @@
 @import "tailwindcss";
 
-:root {
-  color-scheme: dark;
+@layer base {
+  :root {
+    color-scheme: dark;
+    --app-frame: #181a1f;
+    --app-panel: #21242a;
+    --app-header: #2a2e36;
+    --app-well: #14161a;
+    --app-border: #323742;
+    --app-border-soft: #292d36;
+    --app-control: #2d323c;
+    --app-control-hover: #373d49;
+    --app-accent: #2b6cb0;
+    --app-accent-bright: #3b82f6;
+  }
+
+  * {
+    box-sizing: border-box;
+  }
+
+  html,
+  body,
+  #root {
+    height: 100%;
+    margin: 0;
+    padding: 0;
+    background: var(--app-frame);
+    color: #e2e5eb;
+    font-family: "Segoe UI", -apple-system, BlinkMacSystemFont, Roboto, sans-serif;
+    font-size: 12px;
+    user-select: none;
+    -webkit-user-select: none;
+    overflow: hidden;
+  }
+
+  input,
+  textarea,
+  [contenteditable="true"] {
+    user-select: text;
+    -webkit-user-select: text;
+  }
+
+  html.hud-transparent,
+  html.hud-transparent body,
+  html.hud-transparent #root,
+  body.hud-transparent,
+  body.hud-transparent #root {
+    background: transparent !important;
+    background-color: transparent !important;
+  }
 }
 
-* {
-  box-sizing: border-box;
-}
-
-html, body, #root {
-  height: 100%;
-  margin: 0;
-  padding: 0;
-  background: #07090e;
-  color: #e6edf7;
-  font-family: "Inter", "Segoe UI Variable", "Segoe UI", system-ui, -apple-system, sans-serif;
-  -webkit-font-smoothing: antialiased;
+/* Native Desktop Panel & Control Primitives */
+.dock-panel {
+  background: var(--app-panel);
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
   overflow: hidden;
-  user-select: none;
 }
 
-body.hud-transparent,
-body.hud-transparent #root {
-  background: transparent !important;
+.dock-header {
+  height: 24px;
+  padding: 0 8px;
+  background: var(--app-header);
+  border-bottom: 1px solid #131519;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-shrink: 0;
+  font-size: 11px;
+  font-weight: 600;
+  color: #cbd2de;
+  letter-spacing: 0.01em;
 }
 
-input, textarea, select {
-  user-select: text;
-}
-
-::-webkit-scrollbar {
-  width: 6px;
-  height: 6px;
-}
-::-webkit-scrollbar-track {
-  background: transparent;
-}
-::-webkit-scrollbar-thumb {
-  background: rgba(148, 163, 184, 0.22);
-  border-radius: 999px;
-}
-::-webkit-scrollbar-thumb:hover {
-  background: rgba(148, 163, 184, 0.38);
-}
-
-/* Crisp custom range slider */
-input[type="range"] {
-  -webkit-appearance: none;
-  appearance: none;
-  background: rgba(148, 163, 184, 0.16);
-  height: 5px;
-  border-radius: 999px;
-  outline: none;
-}
-input[type="range"]::-webkit-slider-thumb {
-  -webkit-appearance: none;
-  appearance: none;
-  width: 13px;
-  height: 13px;
-  border-radius: 50%;
-  background: #38bdf8;
-  border: 2px solid #0b0f17;
-  box-shadow: 0 0 0 1px rgba(56, 189, 248, 0.55);
-  cursor: pointer;
-  transition: transform 0.12s ease;
-}
-input[type="range"]::-webkit-slider-thumb:hover {
-  transform: scale(1.15);
+.dock-well {
+  background: var(--app-well);
+  border: 1px solid #111317;
 }
 
 .studio-panel {
-  background: linear-gradient(180deg, rgba(16, 21, 33, 0.96) 0%, rgba(12, 16, 25, 0.98) 100%);
-  border-color: rgba(255, 255, 255, 0.07);
+  background: #21242a;
+  border-color: #363c48;
 }
 
 .studio-card {
-  background: rgba(21, 28, 43, 0.72);
-  border: 1px solid rgba(255, 255, 255, 0.07);
+  background: #1b1e24;
+  border: 1px solid #303540;
 }
 
 .studio-input {
-  background: rgba(8, 11, 18, 0.85);
-  border: 1px solid rgba(255, 255, 255, 0.1);
-  color: #f1f5f9;
-  border-radius: 8px;
-  transition: border-color 0.15s ease, box-shadow 0.15s ease;
-}
-.studio-input:focus {
+  background: #14161b;
+  border: 1px solid #343946;
+  color: #e6e9ef;
+  border-radius: 3px;
   outline: none;
-  border-color: rgba(56, 189, 248, 0.65);
-  box-shadow: 0 0 0 2px rgba(56, 189, 248, 0.15);
+  transition: border-color 0.1s ease;
+}
+
+.studio-input:focus {
+  border-color: #3b82f6;
+}
+
+.app-btn {
+  background: #2d323c;
+  border: 1px solid #3c4250;
+  color: #e2e5eb;
+  border-radius: 3px;
+  transition: background-color 0.08s ease, border-color 0.08s ease;
+}
+
+.app-btn:hover:not(:disabled) {
+  background: #383e4b;
+  border-color: #4b5365;
+}
+
+.app-btn:active:not(:disabled) {
+  background: #252a33;
+}
+
+.app-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.app-btn-primary {
+  background: #2563eb;
+  border: 1px solid #3b82f6;
+  color: #ffffff;
+  border-radius: 3px;
+}
+
+.app-btn-primary:hover:not(:disabled) {
+  background: #1d4ed8;
+}
+
+.app-btn-danger {
+  background: #b91c1c;
+  border: 1px solid #dc2626;
+  color: #ffffff;
+  border-radius: 3px;
+}
+
+.app-btn-danger:hover:not(:disabled) {
+  background: #991b1b;
+}
+
+/* Crisp Draggable Splitters */
+.splitter-h {
+  width: 5px;
+  background: #14161a;
+  cursor: col-resize;
+  flex-shrink: 0;
+  position: relative;
+  transition: background-color 0.1s ease;
+}
+
+.splitter-h:hover,
+.splitter-h.dragging {
+  background: #3b82f6;
+}
+
+.splitter-v {
+  height: 5px;
+  background: #14161a;
+  cursor: row-resize;
+  flex-shrink: 0;
+  position: relative;
+  transition: background-color 0.1s ease;
+}
+
+.splitter-v:hover,
+.splitter-v.dragging {
+  background: #3b82f6;
+}
+
+/* Native Studio Sliders */
+input[type="range"] {
+  -webkit-appearance: none;
+  appearance: none;
+  height: 4px;
+  background: #121418;
+  border: 1px solid #2e333e;
+  border-radius: 2px;
+  cursor: pointer;
+}
+
+input[type="range"]::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 11px;
+  height: 14px;
+  border-radius: 2px;
+  background: #cbd5e1;
+  border: 1px solid #0f1115;
+}
+
+input[type="range"]::-webkit-slider-thumb:hover {
+  background: #3b82f6;
+}
+
+/* Tight Desktop Scrollbars */
+::-webkit-scrollbar {
+  width: 7px;
+  height: 7px;
+}
+::-webkit-scrollbar-track {
+  background: #16181d;
+}
+::-webkit-scrollbar-thumb {
+  background: #363c48;
+  border-radius: 2px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: #4b5365;
 }
