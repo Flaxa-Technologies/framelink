@@ -99,6 +99,26 @@ class LiveOverlayBridge:
         self._font_cache[key] = f
         return f
 
+    @staticmethod
+    def _blit_rgba(canvas: Image.Image, ov: Image.Image, dx: int, dy: int) -> None:
+        cw, ch = canvas.size
+        ow, oh = ov.size
+        src_x0 = max(0, -dx)
+        src_y0 = max(0, -dy)
+        dst_x0 = max(0, dx)
+        dst_y0 = max(0, dy)
+        copy_w = min(ow - src_x0, cw - dst_x0)
+        copy_h = min(oh - src_y0, ch - dst_y0)
+        if copy_w <= 0 or copy_h <= 0:
+            return
+        if src_x0 == 0 and src_y0 == 0 and copy_w == ow and copy_h == oh:
+            canvas.alpha_composite(ov, dest=(dst_x0, dst_y0))
+        else:
+            canvas.alpha_composite(
+                ov.crop((src_x0, src_y0, src_x0 + copy_w, src_y0 + copy_h)),
+                dest=(dst_x0, dst_y0),
+            )
+
     def _load_image_cached(self, path: Path, dw: int, dh: int, opacity: float) -> Image.Image | None:
         try:
             st = path.stat()
@@ -205,13 +225,13 @@ class LiveOverlayBridge:
                 img_path = Path(rel) if Path(rel).is_absolute() else ASSETS_DIR / rel
                 ov = self._load_image_cached(img_path, dw, dh, opacity)
                 if ov is not None:
-                    canvas.alpha_composite(ov, dest=(dx, dy))
+                    self._blit_rgba(canvas, ov, dx, dy)
 
             elif stype == "browser":
                 snap_path = ASSETS_DIR / f"browser_{src.get('id', 'overlay')}.png"
                 ov = self._load_image_cached(snap_path, dw, dh, opacity)
                 if ov is not None:
-                    canvas.alpha_composite(ov, dest=(dx, dy))
+                    self._blit_rgba(canvas, ov, dx, dy)
 
             elif stype == "text":
                 text_val = str(src.get("text", "LIVE"))

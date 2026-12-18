@@ -1164,41 +1164,99 @@ class MediaEngine:
         elif chosen_mode == "x264":
             custom_fps = int(rec_cfg.get("x264_fps", 0) or 0)
             target_fps = max(1, min(120, custom_fps)) if custom_fps > 0 else int(self.config["capture"].get("fps", 60))
-            if custom_fps <= 0:
-                if orientation == "portrait":
-                    target_fps = int(self.config["streaming"]["portrait"].get("fps", 30))
-                elif scene_uses_cpu_overlay(scene) and target_fps > 30:
-                    target_fps = 30
+            if custom_fps <= 0 and orientation == "portrait":
+                target_fps = int(self.config["streaming"]["portrait"].get("fps", 30))
             x264_preset = str(rec_cfg.get("x264_preset", "superfast"))
             if x264_preset not in ("ultrafast", "superfast", "veryfast", "faster"):
                 x264_preset = "superfast"
             x264_crf = max(15, min(30, int(rec_cfg.get("x264_crf", 21))))
 
-            pure_hdmi = is_pure_passthrough_scene(scene, primary_dev)
+            has_media_src = any(
+                s.get("enabled", True) and s.get("type") in ("webcam", "video")
+                for s in scene.get("sources", [])
+            )
             zmq_port = _pick_free_local_port() if _get_libzmq() is not None else 0
             cpu_color = self._build_live_color_filter(zmq_port)
-            color_part = f"{cpu_color}," if cpu_color else ""
-            if pure_hdmi:
-                extra_aud_in, aud_fparts, aud_map = self._build_audio_mix_args(1, reset_pts=False)
+
+            if not has_media_src:
+                cw = 1080 if orientation == "portrait" else 1920
+                ch = 1920 if orientation == "portrait" else 1080
+                ov_bridge = self.overlay_portrait if orientation == "portrait" else self.overlay_landscape
+                ov_bridge.mark_dirty()
+
+                hdmi_src = next((s for s in scene.get("sources", []) if s.get("type") == "hdmi"), None)
+                bg_color = _ffmpeg_color(scene.get("background_color", "#090b0f"), "0x090b0f")
+                if hdmi_src is not None:
+                    crop_x = int(hdmi_src.get("crop_x", 0))
+                    crop_y = int(hdmi_src.get("crop_y", 0))
+                    crop_w = max(2, min(1920 - crop_x, int(hdmi_src.get("crop_w", 1920))))
+                    crop_h = max(2, min(1080 - crop_y, int(hdmi_src.get("crop_h", 1080))))
+                    dx = int(hdmi_src.get("x", 0))
+                    dy = int(hdmi_src.get("y", 0))
+                    dw = max(2, int(hdmi_src.get("width", cw)) & ~1)
+                    dh = max(2, int(hdmi_src.get("height", ch)) & ~1)
+                else:
+                    crop_x, crop_y, crop_w, crop_h = 0, 0, 1920, 1080
+                    dx, dy, dw, dh = 0, 0, cw, ch
+
+                has_crop = crop_x != 0 or crop_y != 0 or crop_w != 1920 or crop_h != 1080
+                needs_pad = dx != 0 or dy != 0 or dw != cw or dh != ch
                 fps_part = f"fps={target_fps}," if target_fps != int(self.config["capture"].get("fps", 60)) else ""
-                vfilter = f"[0:v:0]{fps_part}{color_part}format=yuv420p[vout]"
+                color_suffix = f",{cpu_color}" if cpu_color else ""
+
+                if not has_crop and not needs_pad and dw == cw and dh == ch:
+                    base_chain = f"[0:v:0]{fps_part}setpts=PTS-STARTPTS{color_suffix},format=yuv420p[base]"
+                else:
+                    parts = [f"[0:v:0]{fps_part}setpts=PTS-STARTPTS"]
+                    if has_crop:
+                        parts.append(f"crop={crop_w}:{crop_h}:{crop_x}:{crop_y}")
+                    if dw != crop_w or dh != crop_h:
+                        parts.append(f"scale={dw}:{dh}:flags=fast_bilinear")
+                    if needs_pad:
+                        parts.append(f"pad={cw}:{ch}:{dx}:{dy}:color={bg_color}")
+                    if cpu_color:
+                        parts.append(cpu_color)
+                    parts.append("format=yuv420p")
+                    base_chain = ",".join(parts) + "[base]"
+
+                ov_in = [
+                    "-probesize", "32",
+                    "-analyzeduration", "0",
+                    "-f", "rawvideo",
+                    "-pix_fmt", "rgba",
+                    "-video_size", f"{cw}x{ch}",
+                    "-framerate", str(ov_bridge.fps),
+                    "-thread_queue_size", "8",
+                    "-i", f"tcp://127.0.0.1:{ov_bridge.port}",
+                ]
+                vfilter = (
+                    f"{base_chain};"
+                    f"[1:v]format=yuva420p,setpts=PTS-STARTPTS[ov];"
+                    f"[base][ov]overlay=x=0:y=0:eof_action=repeat:shortest=1:format=yuv420[vx264]"
+                )
+                extra_aud_in, aud_fparts, aud_map = self._build_audio_mix_args(2, reset_pts=True)
                 full_fcomplex = ";".join([vfilter, *aud_fparts]) if aud_fparts else vfilter
                 cmd = [
                     "ffmpeg",
                     "-y",
                     "-hide_banner",
                     "-stats",
+                    "-probesize",
+                    "512k",
+                    "-analyzeduration",
+                    "200000",
                     "-f",
                     "matroska",
                     "-i",
                     "pipe:0",
+                    *ov_in,
                     *extra_aud_in,
                     "-avoid_negative_ts",
                     "make_zero",
                     "-filter_complex",
                     full_fcomplex,
                     "-map",
-                    "[vout]",
+                    "[vx264]",
                     *aud_map,
                     "-r",
                     str(target_fps),
@@ -1209,7 +1267,7 @@ class MediaEngine:
                     "-crf",
                     str(x264_crf),
                     "-threads",
-                    "3",
+                    "4",
                     "-g",
                     str(max(target_fps, target_fps * 2)),
                     "-c:a",
@@ -1220,6 +1278,7 @@ class MediaEngine:
                 ]
                 use_vaapi = False
             else:
+                color_part = f"{cpu_color}," if cpu_color else ""
                 extra_in, fcomplex, v_lbl, _, reset_pts = build_scene_ffmpeg_inputs_and_filter(
                     scene, primary_dev, target_fps=target_fps, emit_preview_stream=False
                 )
@@ -1277,20 +1336,93 @@ class MediaEngine:
         else:
             custom_fps = int(rec_cfg.get("vaapi_fps", 0) or 0)
             target_fps = max(1, min(120, custom_fps)) if custom_fps > 0 else int(self.config["capture"].get("fps", 60))
-            if custom_fps <= 0:
-                if orientation == "portrait":
-                    target_fps = int(self.config["streaming"]["portrait"].get("fps", 30))
-                elif scene_uses_cpu_overlay(scene) and target_fps > 30:
-                    target_fps = 30
-            extra_in, fcomplex, v_lbl, _, reset_pts = build_scene_ffmpeg_inputs_and_filter(
-                scene, primary_dev, target_fps=target_fps, emit_preview_stream=False
+            if custom_fps <= 0 and orientation == "portrait":
+                target_fps = int(self.config["streaming"]["portrait"].get("fps", 30))
+
+            has_media_src = any(
+                s.get("enabled", True) and s.get("type") in ("webcam", "video")
+                for s in scene.get("sources", [])
             )
-            vaapi_color = self._build_color_filter(vaapi=True)
-            if vaapi_color:
-                fcomplex = f"{fcomplex};{v_lbl}{vaapi_color}[vcol]"
-                v_lbl = "[vcol]"
-            base_idx = 1 + extra_in.count("-i")
-            extra_aud_in, aud_fparts, aud_map = self._build_audio_mix_args(base_idx, reset_pts=reset_pts)
+            if not has_media_src:
+                cw = 1080 if orientation == "portrait" else 1920
+                ch = 1920 if orientation == "portrait" else 1080
+                ov_bridge = self.overlay_portrait if orientation == "portrait" else self.overlay_landscape
+                ov_bridge.mark_dirty()
+
+                hdmi_src = next((s for s in scene.get("sources", []) if s.get("type") == "hdmi"), None)
+                bg_color = _ffmpeg_color(scene.get("background_color", "#090b0f"), "0x090b0f")
+                if hdmi_src is not None:
+                    crop_x = int(hdmi_src.get("crop_x", 0))
+                    crop_y = int(hdmi_src.get("crop_y", 0))
+                    crop_w = max(2, min(1920 - crop_x, int(hdmi_src.get("crop_w", 1920))))
+                    crop_h = max(2, min(1080 - crop_y, int(hdmi_src.get("crop_h", 1080))))
+                    dx = int(hdmi_src.get("x", 0))
+                    dy = int(hdmi_src.get("y", 0))
+                    dw = max(2, int(hdmi_src.get("width", cw)) & ~1)
+                    dh = max(2, int(hdmi_src.get("height", ch)) & ~1)
+                else:
+                    crop_x, crop_y, crop_w, crop_h = 0, 0, 1920, 1080
+                    dx, dy, dw, dh = 0, 0, cw, ch
+
+                has_crop = crop_x != 0 or crop_y != 0 or crop_w != 1920 or crop_h != 1080
+                needs_pad = dx != 0 or dy != 0 or dw != cw or dh != ch
+                fps_part = f"fps={target_fps}," if target_fps != int(self.config["capture"].get("fps", 60)) else ""
+                zmq_port = _pick_free_local_port() if _get_libzmq() is not None else 0
+                cpu_color = self._build_live_color_filter(zmq_port)
+                color_suffix = f",{cpu_color}" if cpu_color else ""
+
+                if not has_crop and not needs_pad and dw == cw and dh == ch:
+                    base_chain = (
+                        f"[0:v]{fps_part}scale_vaapi=w={cw}:h={ch}:format=nv12,"
+                        f"hwdownload,format=nv12,setpts=PTS-STARTPTS{color_suffix}[base]"
+                    )
+                elif not has_crop:
+                    base_chain = (
+                        f"[0:v]{fps_part}scale_vaapi=w={dw}:h={dh}:format=nv12,"
+                        f"pad_vaapi=w={cw}:h={ch}:x={dx}:y={dy}:color={bg_color},"
+                        f"hwdownload,format=nv12,setpts=PTS-STARTPTS{color_suffix}[base]"
+                    )
+                else:
+                    parts = [
+                        f"[0:v]{fps_part}scale_vaapi=format=nv12,hwdownload,format=nv12,setpts=PTS-STARTPTS",
+                        f"crop={crop_w}:{crop_h}:{crop_x}:{crop_y}",
+                    ]
+                    if dw != crop_w or dh != crop_h:
+                        parts.append(f"scale={dw}:{dh}:flags=fast_bilinear")
+                    if needs_pad:
+                        parts.append(f"pad={cw}:{ch}:{dx}:{dy}:color={bg_color}")
+                    if cpu_color:
+                        parts.append(cpu_color)
+                    base_chain = ",".join(parts) + "[base]"
+
+                extra_in = [
+                    "-probesize", "32",
+                    "-analyzeduration", "0",
+                    "-f", "rawvideo",
+                    "-pix_fmt", "rgba",
+                    "-video_size", f"{cw}x{ch}",
+                    "-framerate", str(ov_bridge.fps),
+                    "-thread_queue_size", "8",
+                    "-i", f"tcp://127.0.0.1:{ov_bridge.port}",
+                ]
+                fcomplex = (
+                    f"{base_chain};"
+                    f"[1:v]format=yuva420p,setpts=PTS-STARTPTS[ov];"
+                    f"[base][ov]overlay=x=0:y=0:eof_action=repeat:shortest=1:format=yuv420,format=nv12,hwupload[vout]"
+                )
+                v_lbl = "[vout]"
+                extra_aud_in, aud_fparts, aud_map = self._build_audio_mix_args(2, reset_pts=True)
+            else:
+                extra_in, fcomplex, v_lbl, _, reset_pts = build_scene_ffmpeg_inputs_and_filter(
+                    scene, primary_dev, target_fps=target_fps, emit_preview_stream=False
+                )
+                vaapi_color = self._build_color_filter(vaapi=True)
+                if vaapi_color:
+                    fcomplex = f"{fcomplex};{v_lbl}{vaapi_color}[vcol]"
+                    v_lbl = "[vcol]"
+                base_idx = 1 + extra_in.count("-i")
+                extra_aud_in, aud_fparts, aud_map = self._build_audio_mix_args(base_idx, reset_pts=reset_pts)
+
             full_fcomplex = ";".join([fcomplex, *aud_fparts]) if aud_fparts else fcomplex
             rc_mode = str(rec_cfg.get("vaapi_rc_mode", "VBR")).upper()
             vbr = max(1000, min(50000, int(rec_cfg.get("vaapi_bitrate_kbps", 4000))))
