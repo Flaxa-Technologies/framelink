@@ -160,6 +160,12 @@ export interface LocalAudioState {
     hdmi_target_device: string;
     send_desktop_to_ubuntu: boolean;
     splitter_gain: number;
+    send_mic_to_discord?: boolean;
+    discord_mic_muted?: boolean;
+    discord_listen_enabled?: boolean;
+    discord_listen_device?: string;
+    discord_listen_gain?: number;
+    discord_listen_muted?: boolean;
   };
   mic_active: boolean;
   mic_hdmi_active: boolean;
@@ -170,6 +176,11 @@ export interface LocalAudioState {
   desktop_ws_connected: boolean;
   desktop_rms_db: number;
   splitter_error: string;
+  discord_mic_ws_connected?: boolean;
+  discord_listen_active?: boolean;
+  discord_listen_ws_connected?: boolean;
+  discord_listen_rms_db?: number;
+  discord_listen_error?: string;
 }
 
 export interface LocalMediaState {
@@ -312,6 +323,7 @@ export interface LocalState {
   ubuntu_setup: LocalUbuntuSetupState;
   media?: LocalMediaState;
   window_capture?: LocalWindowCaptureState;
+  discord_popout_open?: boolean;
   hotkeys: {
     actions: LocalHotkeyAction[];
     scenes: Record<string, { combo: string; raw: string }>;
@@ -409,6 +421,11 @@ export const localApi = {
     req("/local/wincap/config", { method: "POST", headers: jsonHeaders, body: JSON.stringify(patch) }),
   wincapDisplayMode: (mode: "extend" | "clone") =>
     req("/local/wincap/display-mode", { method: "POST", headers: jsonHeaders, body: JSON.stringify({ mode }) }),
+
+  // Native Separate Pop-Out Remote Discord Window
+  discordPopout: (url: string) =>
+    req("/local/discord/popout", { method: "POST", headers: jsonHeaders, body: JSON.stringify({ url }) }),
+  discordClosePopout: () => req("/local/discord/close-popout", { method: "POST" }),
 };
 
 export function fmtDuration(sec: number): string {

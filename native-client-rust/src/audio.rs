@@ -25,6 +25,13 @@ pub struct AudioRoutingConfig {
     pub hdmi_target_device: String, // "" = none (Ubuntu LAN only)
     pub send_desktop_to_ubuntu: bool,
     pub splitter_gain: f32,
+
+    pub send_mic_to_discord: bool,
+    pub discord_mic_muted: bool,
+    pub discord_listen_enabled: bool,
+    pub discord_listen_device: String, // "" = default output (headphones)
+    pub discord_listen_gain: f32,
+    pub discord_listen_muted: bool,
 }
 
 impl Default for AudioRoutingConfig {
@@ -43,6 +50,12 @@ impl Default for AudioRoutingConfig {
             hdmi_target_device: String::new(),
             send_desktop_to_ubuntu: false,
             splitter_gain: 1.0,
+            send_mic_to_discord: false,
+            discord_mic_muted: false,
+            discord_listen_enabled: true,
+            discord_listen_device: String::new(),
+            discord_listen_gain: 1.0,
+            discord_listen_muted: false,
         }
     }
 }
@@ -56,6 +69,9 @@ pub struct SharedAudioState {
     pub mic_gate_db_i32: std::sync::atomic::AtomicI32,
     pub mic_compressor_atomic: AtomicBool,
     pub splitter_gain_x1000: AtomicU32,
+    pub discord_mic_muted_atomic: Arc<AtomicBool>,
+    pub discord_listen_gain_x1000: AtomicU32,
+    pub discord_listen_muted_atomic: AtomicBool,
     pub input_devices: Mutex<Vec<String>>,
     pub output_devices: Mutex<Vec<String>>,
 
@@ -69,6 +85,12 @@ pub struct SharedAudioState {
     pub desktop_ws_connected: AtomicBool,
     pub splitter_active: AtomicBool,
     pub splitter_error: Mutex<String>,
+
+    pub discord_mic_ws_connected: AtomicBool,
+    pub discord_listen_active: AtomicBool,
+    pub discord_listen_ws_connected: AtomicBool,
+    pub discord_listen_rms_db: Mutex<f32>,
+    pub discord_listen_error: Mutex<String>,
 }
 
 impl SharedAudioState {
@@ -83,6 +105,9 @@ impl SharedAudioState {
             mic_gate_db_i32: std::sync::atomic::AtomicI32::new(-90),
             mic_compressor_atomic: AtomicBool::new(true),
             splitter_gain_x1000: AtomicU32::new(1000),
+            discord_mic_muted_atomic: Arc::new(AtomicBool::new(false)),
+            discord_listen_gain_x1000: AtomicU32::new(1000),
+            discord_listen_muted_atomic: AtomicBool::new(false),
             input_devices: Mutex::new(Vec::new()),
             output_devices: Mutex::new(Vec::new()),
             mic_rms_db: Mutex::new(-90.0),
@@ -94,6 +119,11 @@ impl SharedAudioState {
             desktop_ws_connected: AtomicBool::new(false),
             splitter_active: AtomicBool::new(false),
             splitter_error: Mutex::new(String::new()),
+            discord_mic_ws_connected: AtomicBool::new(false),
+            discord_listen_active: AtomicBool::new(false),
+            discord_listen_ws_connected: AtomicBool::new(false),
+            discord_listen_rms_db: Mutex::new(-90.0),
+            discord_listen_error: Mutex::new(String::new()),
         })
     }
 
@@ -138,6 +168,12 @@ impl SharedAudioState {
                 .store(g.mic_compressor, Ordering::Relaxed);
             self.splitter_gain_x1000
                 .store((g.splitter_gain.clamp(0.0, 2.0) * 1000.0) as u32, Ordering::Relaxed);
+            self.discord_mic_muted_atomic
+                .store(g.discord_mic_muted, Ordering::Relaxed);
+            self.discord_listen_gain_x1000
+                .store((g.discord_listen_gain.clamp(0.0, 2.0) * 1000.0) as u32, Ordering::Relaxed);
+            self.discord_listen_muted_atomic
+                .store(g.discord_listen_muted, Ordering::Relaxed);
         }
         self.cfg_gen.fetch_add(1, Ordering::Relaxed);
     }
@@ -279,7 +315,11 @@ fn spawn_ws_audio_sender(
             let ws_root = ws_base
                 .trim_end_matches("/ws/telemetry")
                 .trim_end_matches('/');
-            let ws_url = format!("{}/ws/audio-in/{}", ws_root, channel_name);
+            let ws_url = if channel_name.starts_with('/') {
+                format!("{}{}", ws_root, channel_name)
+            } else {
+                format!("{}/ws/audio-in/{}", ws_root, channel_name)
+            };
             crate::diag::log("AUDIO_WS", &format!("connecting {}", ws_url));
             match tungstenite::connect(&ws_url) {
                 Ok((mut socket, _)) => {
@@ -403,6 +443,7 @@ fn build_pcm_capture_stream(
     gain_fn: Arc<dyn Fn(f32) -> f32 + Send + Sync>,
     rms_target: Arc<Mutex<f32>>,
     ws_tx: Option<mpsc::SyncSender<Vec<u8>>>,
+    ws_tx2: Option<(mpsc::SyncSender<Vec<u8>>, Arc<AtomicBool>)>,
     local_ring: Option<Arc<Mutex<VecDeque<i16>>>>,
     err_target: Arc<Mutex<String>>,
 ) -> Result<Stream, String> {
@@ -445,12 +486,21 @@ fn build_pcm_capture_stream(
                 q.pop_front();
             }
         }
-        if let Some(tx) = &ws_tx {
+        if ws_tx.is_some() || ws_tx2.is_some() {
             let mut bytes = Vec::with_capacity(i16_buf.len() * 2);
-            for s in i16_buf {
+            for s in &i16_buf {
                 bytes.extend_from_slice(&s.to_le_bytes());
             }
-            let _ = tx.try_send(bytes);
+            if let Some(tx) = &ws_tx {
+                let _ = tx.try_send(bytes.clone());
+            }
+            if let Some((tx2, muted2)) = &ws_tx2 {
+                if muted2.load(Ordering::Relaxed) {
+                    let _ = tx2.try_send(vec![0u8; bytes.len()]);
+                } else {
+                    let _ = tx2.try_send(bytes);
+                }
+            }
         }
     };
 
@@ -623,6 +673,7 @@ pub fn spawn_audio_routing_supervisor(audio: Arc<SharedAudioState>, net: Arc<Sha
 
         let mut mic_stream: Option<Stream> = None;
         let mut mic_ws_stop: Option<Arc<AtomicBool>> = None;
+        let mut dc_mic_ws_stop: Option<Arc<AtomicBool>> = None;
         let mut mic_meter_stop: Option<Arc<AtomicBool>> = None;
 
         let mut split_in_stream: Option<Stream> = None;
@@ -630,6 +681,8 @@ pub fn spawn_audio_routing_supervisor(audio: Arc<SharedAudioState>, net: Arc<Sha
         let mut hdmi_out_dev_name = String::new();
         let mut split_ws_stop: Option<Arc<AtomicBool>> = None;
         let mut split_meter_stop: Option<Arc<AtomicBool>> = None;
+
+        let mut dc_listen_stop: Option<Arc<AtomicBool>> = None;
 
         let desktop_hdmi_ring = Arc::new(Mutex::new(VecDeque::<i16>::with_capacity(8192)));
         let mic_hdmi_ring = Arc::new(Mutex::new(VecDeque::<i16>::with_capacity(8192)));
@@ -688,16 +741,23 @@ pub fn spawn_audio_routing_supervisor(audio: Arc<SharedAudioState>, net: Arc<Sha
                 }
 
                 // 1. Rebuild Mic stream if toggled or routing/device changed
-                if cfg.mic_enabled != applied_cfg.mic_enabled
+                let want_mic = cfg.mic_enabled || cfg.send_mic_to_discord;
+                let prev_want_mic = applied_cfg.mic_enabled || applied_cfg.send_mic_to_discord;
+                if want_mic != prev_want_mic
+                    || cfg.mic_enabled != applied_cfg.mic_enabled
                     || cfg.mic_device != applied_cfg.mic_device
                     || cfg.route_mic_to_hdmi != applied_cfg.route_mic_to_hdmi
                     || cfg.send_mic_to_ubuntu != applied_cfg.send_mic_to_ubuntu
+                    || cfg.send_mic_to_discord != applied_cfg.send_mic_to_discord
                     || cfg.hdmi_target_device != applied_cfg.hdmi_target_device
                 {
-                    crate::diag::log("AUDIO", &format!("mic transition enabled={} hdmi={} lan={} dev={}", cfg.mic_enabled, cfg.route_mic_to_hdmi, cfg.send_mic_to_ubuntu, cfg.mic_device));
+                    crate::diag::log("AUDIO", &format!("mic transition enabled={} hdmi={} lan={} discord={} dev={}", cfg.mic_enabled, cfg.route_mic_to_hdmi, cfg.send_mic_to_ubuntu, cfg.send_mic_to_discord, cfg.mic_device));
                     mic_stream.take();
                     mic_hdmi_ring.lock().unwrap().clear();
                     if let Some(st) = mic_ws_stop.take() {
+                        st.store(true, Ordering::Relaxed);
+                    }
+                    if let Some(st) = dc_mic_ws_stop.take() {
                         st.store(true, Ordering::Relaxed);
                     }
                     if let Some(st) = mic_meter_stop.take() {
@@ -706,17 +766,18 @@ pub fn spawn_audio_routing_supervisor(audio: Arc<SharedAudioState>, net: Arc<Sha
                     audio.mic_active.store(false, Ordering::Relaxed);
                     audio.mic_hdmi_active.store(false, Ordering::Relaxed);
                     audio.mic_ws_connected.store(false, Ordering::Relaxed);
+                    audio.discord_mic_ws_connected.store(false, Ordering::Relaxed);
                     *audio.mic_rms_db.lock().unwrap() = -90.0;
                     *audio.mic_error.lock().unwrap() = String::new();
 
-                    if cfg.mic_enabled {
+                    if want_mic {
                         if let Some(dev) = find_input_device(&cfg.mic_device) {
                             match dev.default_input_config() {
                                 Ok(def) => {
                                     let fmt = def.sample_format();
                                     let scfg: StreamConfig = def.into();
                                     let ws_conn = Arc::new(AtomicBool::new(false));
-                                    let ws_tx = if cfg.send_mic_to_ubuntu {
+                                    let ws_tx = if cfg.mic_enabled && cfg.send_mic_to_ubuntu {
                                         let (tx, rx) = mpsc::sync_channel::<Vec<u8>>(64);
                                         let ws_stop = Arc::new(AtomicBool::new(false));
                                         spawn_ws_audio_sender(
@@ -732,8 +793,25 @@ pub fn spawn_audio_routing_supervisor(audio: Arc<SharedAudioState>, net: Arc<Sha
                                         None
                                     };
 
-                                    let to_hdmi = cfg.route_mic_to_hdmi && hdmi_out_ready;
-                                    if cfg.route_mic_to_hdmi && tgt_name.is_empty() && !cfg.send_mic_to_ubuntu {
+                                    let dc_ws_conn = Arc::new(AtomicBool::new(false));
+                                    let dc_ws_tx = if cfg.send_mic_to_discord {
+                                        let (tx, rx) = mpsc::sync_channel::<Vec<u8>>(64);
+                                        let ws_stop = Arc::new(AtomicBool::new(false));
+                                        spawn_ws_audio_sender(
+                                            net.clone(),
+                                            "/ws/discord-audio-in",
+                                            dc_ws_conn.clone(),
+                                            rx,
+                                            ws_stop.clone(),
+                                        );
+                                        dc_mic_ws_stop = Some(ws_stop);
+                                        Some((tx, audio.discord_mic_muted_atomic.clone()))
+                                    } else {
+                                        None
+                                    };
+
+                                    let to_hdmi = cfg.mic_enabled && cfg.route_mic_to_hdmi && hdmi_out_ready;
+                                    if cfg.mic_enabled && cfg.route_mic_to_hdmi && tgt_name.is_empty() && !cfg.send_mic_to_ubuntu && !cfg.send_mic_to_discord {
                                         *audio.mic_error.lock().unwrap() =
                                             "Select your Capture Card HDMI Output device below (or enable LAN Mic forwarding).".into();
                                     }
@@ -769,6 +847,7 @@ pub fn spawn_audio_routing_supervisor(audio: Arc<SharedAudioState>, net: Arc<Sha
                                         gain_fn,
                                         rms_tmp.clone(),
                                         ws_tx,
+                                        dc_ws_tx,
                                         mic_ring_opt,
                                         err_tmp.clone(),
                                     ) {
@@ -783,6 +862,7 @@ pub fn spawn_audio_routing_supervisor(audio: Arc<SharedAudioState>, net: Arc<Sha
                                                 while !mstop.load(Ordering::Relaxed) {
                                                     *audio_ref.mic_rms_db.lock().unwrap() = *rms_tmp.lock().unwrap();
                                                     audio_ref.mic_ws_connected.store(ws_conn.load(Ordering::Relaxed), Ordering::Relaxed);
+                                                    audio_ref.discord_mic_ws_connected.store(dc_ws_conn.load(Ordering::Relaxed), Ordering::Relaxed);
                                                     let err = err_tmp.lock().unwrap().clone();
                                                     if !err.is_empty() {
                                                         *audio_ref.mic_error.lock().unwrap() = err;
@@ -874,6 +954,7 @@ pub fn spawn_audio_routing_supervisor(audio: Arc<SharedAudioState>, net: Arc<Sha
                                             gain_fn,
                                             rms_tmp.clone(),
                                             ws_tx,
+                                            None,
                                             local_ring,
                                             err_tmp.clone(),
                                         ) {
@@ -908,6 +989,31 @@ pub fn spawn_audio_routing_supervisor(audio: Arc<SharedAudioState>, net: Arc<Sha
                     }
                 }
 
+                // 3. Rebuild Discord -> Windows Headphones LAN Voice Player if toggled or output device changed
+                if cfg.discord_listen_enabled != applied_cfg.discord_listen_enabled
+                    || cfg.discord_listen_device != applied_cfg.discord_listen_device
+                    || dc_listen_stop.is_none() && cfg.discord_listen_enabled
+                {
+                    if let Some(st) = dc_listen_stop.take() {
+                        st.store(true, Ordering::Relaxed);
+                    }
+                    audio.discord_listen_active.store(false, Ordering::Relaxed);
+                    audio.discord_listen_ws_connected.store(false, Ordering::Relaxed);
+                    *audio.discord_listen_rms_db.lock().unwrap() = -90.0;
+                    *audio.discord_listen_error.lock().unwrap() = String::new();
+
+                    if cfg.discord_listen_enabled {
+                        let stop_f = Arc::new(AtomicBool::new(false));
+                        dc_listen_stop = Some(stop_f.clone());
+                        spawn_ws_discord_receiver(
+                            net.clone(),
+                            audio.clone(),
+                            cfg.discord_listen_device.clone(),
+                            stop_f,
+                        );
+                    }
+                }
+
                 applied_cfg = cfg;
             }
             thread::sleep(Duration::from_millis(120));
@@ -915,7 +1021,125 @@ pub fn spawn_audio_routing_supervisor(audio: Arc<SharedAudioState>, net: Arc<Sha
     });
 }
 
-/// Lightweight real-time 48kHz stereo S16LE playback engine for the in-app Recording Player.
+fn spawn_ws_discord_receiver(
+    net: Arc<SharedNetState>,
+    audio: Arc<SharedAudioState>,
+    device_name: String,
+    stop_flag: Arc<AtomicBool>,
+) {
+    thread::spawn(move || {
+        while !stop_flag.load(Ordering::Relaxed) && !net.stop_flag.load(Ordering::Relaxed) {
+            let base_ws = net.ws_url();
+            if base_ws.is_empty() {
+                audio.discord_listen_ws_connected.store(false, Ordering::Relaxed);
+                audio.discord_listen_active.store(false, Ordering::Relaxed);
+                thread::sleep(Duration::from_millis(500));
+                continue;
+            }
+            let ws_root = base_ws
+                .trim_end_matches("/ws/telemetry")
+                .trim_end_matches('/');
+            let ws_url = format!("{}/ws/discord-audio-out", ws_root);
+
+            let sink = match PlayerAudioSink::open_named(&device_name) {
+                Ok(s) => {
+                    *audio.discord_listen_error.lock().unwrap() = String::new();
+                    s
+                }
+                Err(e) => {
+                    *audio.discord_listen_error.lock().unwrap() = e;
+                    audio.discord_listen_active.store(false, Ordering::Relaxed);
+                    thread::sleep(Duration::from_millis(1200));
+                    continue;
+                }
+            };
+
+            match tungstenite::connect(&ws_url) {
+                Ok((mut socket, _)) => {
+                    if let tungstenite::stream::MaybeTlsStream::Plain(tcp) = socket.get_ref() {
+                        let _ = tcp.set_read_timeout(Some(Duration::from_millis(80)));
+                    }
+                    audio.discord_listen_ws_connected.store(true, Ordering::Relaxed);
+                    audio.discord_listen_active.store(true, Ordering::Relaxed);
+                    let mut last_ping = std::time::Instant::now();
+
+                    'rx: while !stop_flag.load(Ordering::Relaxed) && !net.stop_flag.load(Ordering::Relaxed) {
+                        let gain_pct = (audio.discord_listen_gain_x1000.load(Ordering::Relaxed) / 10).min(250);
+                        let muted = audio.discord_listen_muted_atomic.load(Ordering::Relaxed);
+                        sink.volume_pct.store(gain_pct, Ordering::Relaxed);
+                        sink.paused.store(muted, Ordering::Relaxed);
+
+                        if last_ping.elapsed() >= Duration::from_secs(10) {
+                            last_ping = std::time::Instant::now();
+                            if socket.send(tungstenite::Message::Ping(vec![])).is_err() {
+                                break 'rx;
+                            }
+                        }
+
+                        match socket.read() {
+                            Ok(tungstenite::Message::Binary(bytes)) => {
+                                if !bytes.is_empty() {
+                                    // Compute RMS for UI meter
+                                    let mut sum_sq = 0.0_f64;
+                                    let mut n = 0usize;
+                                    for pair in bytes.chunks_exact(2) {
+                                        let s = i16::from_le_bytes([pair[0], pair[1]]) as f64 / 32768.0;
+                                        sum_sq += s * s;
+                                        n += 1;
+                                    }
+                                    let db = if muted || n == 0 {
+                                        -90.0
+                                    } else {
+                                        let rms = (sum_sq / n as f64).sqrt();
+                                        if rms <= 1e-6 { -90.0 } else { (20.0 * rms.log10() as f32).clamp(-90.0, 0.0) }
+                                    };
+                                    *audio.discord_listen_rms_db.lock().unwrap() = db;
+
+                                    if !muted {
+                                        sink.push_pcm_bytes(&bytes);
+                                        // Cap jitter buffer to ~70ms (6720 i16 samples) so voice never lags
+                                        let mut q = sink.ring.lock().unwrap();
+                                        while q.len() > 6720 {
+                                            q.pop_front();
+                                        }
+                                    } else {
+                                        sink.clear();
+                                    }
+                                }
+                            }
+                            Ok(tungstenite::Message::Ping(p)) => {
+                                if socket.send(tungstenite::Message::Pong(p)).is_err() {
+                                    break 'rx;
+                                }
+                            }
+                            Ok(tungstenite::Message::Close(_)) => break 'rx,
+                            Ok(_) => {}
+                            Err(tungstenite::Error::Io(e))
+                                if e.kind() == std::io::ErrorKind::WouldBlock
+                                    || e.kind() == std::io::ErrorKind::TimedOut =>
+                            {
+                                continue;
+                            }
+                            Err(_) => break 'rx,
+                        }
+                    }
+                    let _ = socket.close(None);
+                }
+                Err(_) => {
+                    audio.discord_listen_ws_connected.store(false, Ordering::Relaxed);
+                    audio.discord_listen_active.store(false, Ordering::Relaxed);
+                    *audio.discord_listen_rms_db.lock().unwrap() = -90.0;
+                    thread::sleep(Duration::from_millis(1200));
+                }
+            }
+            audio.discord_listen_ws_connected.store(false, Ordering::Relaxed);
+            audio.discord_listen_active.store(false, Ordering::Relaxed);
+            *audio.discord_listen_rms_db.lock().unwrap() = -90.0;
+        }
+    });
+}
+
+/// Lightweight real-time 48kHz stereo S16LE playback engine for the in-app Recording Player and Discord Voice.
 pub struct PlayerAudioSink {
     pub ring: Arc<Mutex<VecDeque<i16>>>,
     pub paused: Arc<AtomicBool>,
@@ -925,11 +1149,9 @@ pub struct PlayerAudioSink {
 }
 
 impl PlayerAudioSink {
-    pub fn open() -> Result<Self, String> {
-        let host = cpal::default_host();
-        let dev = host
-            .default_output_device()
-            .ok_or_else(|| "No default playback device".to_string())?;
+    pub fn open_named(device_name: &str) -> Result<Self, String> {
+        let dev = find_output_device(device_name)
+            .ok_or_else(|| "No playback output device found".to_string())?;
         let def = dev
             .default_output_config()
             .map_err(|e| format!("Output config error: {}", e))?;

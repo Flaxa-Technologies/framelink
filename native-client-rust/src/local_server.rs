@@ -28,6 +28,8 @@ pub enum AppEvent {
     SyncHud,
     HudDrag,
     HudResize,
+    OpenDiscordWindow(String),
+    CloseDiscordWindow,
 }
 
 #[derive(Clone)]
@@ -66,6 +68,7 @@ pub struct AppRuntime {
     pub media: Arc<LocalMediaState>,
     pub win_cap: Arc<SharedWindowCapture>,
     pub hud: Mutex<HudState>,
+    pub discord_popout_open: AtomicBool,
     pub toast: Mutex<(u64, String)>,
     pub proxy: EventLoopProxy<AppEvent>,
 }
@@ -95,6 +98,12 @@ impl AppRuntime {
             p.hdmi_target_device = acfg.hdmi_target_device.clone();
             p.send_desktop_to_ubuntu = acfg.send_desktop_to_ubuntu;
             p.splitter_gain = acfg.splitter_gain;
+            p.send_mic_to_discord = acfg.send_mic_to_discord;
+            p.discord_mic_muted = acfg.discord_mic_muted;
+            p.discord_listen_enabled = acfg.discord_listen_enabled;
+            p.discord_listen_device = acfg.discord_listen_device.clone();
+            p.discord_listen_gain = acfg.discord_listen_gain;
+            p.discord_listen_muted = acfg.discord_listen_muted;
         }
         p.download_dir = self.media.download_dir.lock().unwrap().clone();
         {
@@ -143,6 +152,8 @@ impl AppRuntime {
         let mic_err = self.audio.mic_error.lock().unwrap().clone();
         let desk_rms = *self.audio.desktop_rms_db.lock().unwrap();
         let split_err = self.audio.splitter_error.lock().unwrap().clone();
+        let dc_rms = *self.audio.discord_listen_rms_db.lock().unwrap();
+        let dc_err = self.audio.discord_listen_error.lock().unwrap().clone();
 
         let upd = self.updater.lock().unwrap().clone();
         let ubu = self.ubuntu.lock().unwrap().to_json();
@@ -248,6 +259,12 @@ impl AppRuntime {
                     "hdmi_target_device": acfg.hdmi_target_device,
                     "send_desktop_to_ubuntu": acfg.send_desktop_to_ubuntu,
                     "splitter_gain": acfg.splitter_gain,
+                    "send_mic_to_discord": acfg.send_mic_to_discord,
+                    "discord_mic_muted": acfg.discord_mic_muted,
+                    "discord_listen_enabled": acfg.discord_listen_enabled,
+                    "discord_listen_device": acfg.discord_listen_device,
+                    "discord_listen_gain": acfg.discord_listen_gain,
+                    "discord_listen_muted": acfg.discord_listen_muted,
                 },
                 "mic_active": self.audio.mic_active.load(Ordering::Relaxed),
                 "mic_hdmi_active": self.audio.mic_hdmi_active.load(Ordering::Relaxed),
@@ -258,7 +275,13 @@ impl AppRuntime {
                 "desktop_ws_connected": self.audio.desktop_ws_connected.load(Ordering::Relaxed),
                 "desktop_rms_db": desk_rms,
                 "splitter_error": split_err,
+                "discord_mic_ws_connected": self.audio.discord_mic_ws_connected.load(Ordering::Relaxed),
+                "discord_listen_active": self.audio.discord_listen_active.load(Ordering::Relaxed),
+                "discord_listen_ws_connected": self.audio.discord_listen_ws_connected.load(Ordering::Relaxed),
+                "discord_listen_rms_db": dc_rms,
+                "discord_listen_error": dc_err,
             },
+            "discord_popout_open": self.discord_popout_open.load(Ordering::Relaxed),
             "updater": {
                 "version": APP_VERSION,
                 "checking": upd.checking,
@@ -338,6 +361,12 @@ pub fn start_local_ipc_server(rt: Arc<AppRuntime>) -> u16 {
                             if let Some(v) = body_json["hdmi_target_device"].as_str() { c.hdmi_target_device = v.to_string(); }
                             if let Some(v) = body_json["send_desktop_to_ubuntu"].as_bool() { c.send_desktop_to_ubuntu = v; }
                             if let Some(v) = body_json["splitter_gain"].as_f64() { c.splitter_gain = (v as f32).clamp(0.0, 2.0); }
+                            if let Some(v) = body_json["send_mic_to_discord"].as_bool() { c.send_mic_to_discord = v; }
+                            if let Some(v) = body_json["discord_mic_muted"].as_bool() { c.discord_mic_muted = v; }
+                            if let Some(v) = body_json["discord_listen_enabled"].as_bool() { c.discord_listen_enabled = v; }
+                            if let Some(v) = body_json["discord_listen_device"].as_str() { c.discord_listen_device = v.to_string(); }
+                            if let Some(v) = body_json["discord_listen_gain"].as_f64() { c.discord_listen_gain = (v as f32).clamp(0.0, 2.0); }
+                            if let Some(v) = body_json["discord_listen_muted"].as_bool() { c.discord_listen_muted = v; }
                         });
                         rt_c.persist_prefs();
                         write_json(&mut s, 200, &json!({ "ok": true }));
@@ -620,6 +649,19 @@ pub fn start_local_ipc_server(rt: Arc<AppRuntime>) -> u16 {
                             wc_c.refresh_lists();
                             wc_c.generation.fetch_add(1, Ordering::SeqCst);
                         });
+                        write_json(&mut s, 200, &json!({ "ok": true }));
+                    }
+                    ("POST", "/local/discord/popout") => {
+                        let url = body_json["url"].as_str().unwrap_or("").to_string();
+                        if !url.is_empty() {
+                            let _ = rt_c.proxy.send_event(AppEvent::OpenDiscordWindow(url));
+                            write_json(&mut s, 200, &json!({ "ok": true }));
+                        } else {
+                            write_json(&mut s, 400, &json!({ "error": "Missing url" }));
+                        }
+                    }
+                    ("POST", "/local/discord/close-popout") => {
+                        let _ = rt_c.proxy.send_event(AppEvent::CloseDiscordWindow);
                         write_json(&mut s, 200, &json!({ "ok": true }));
                     }
                     _ => {

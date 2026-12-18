@@ -100,6 +100,9 @@ export interface StudioConfig {
     desktop_bridge_enabled: boolean;
     desktop_volume: number;
     desktop_muted: boolean;
+    discord_enabled?: boolean;
+    discord_volume?: number;
+    discord_muted?: boolean;
     sync_offset_ms: number;
   };
   recording: {
@@ -227,6 +230,10 @@ export interface StudioStatus {
     desktop_connected: boolean;
     desktop_rms_l_db: number;
     desktop_rms_r_db: number;
+    discord_connected?: boolean;
+    discord_rms_l_db?: number;
+    discord_rms_r_db?: number;
+    discord_mic_connected?: boolean;
   };
   recording: {
     active: boolean;

@@ -189,6 +189,127 @@ def _send_ffmpeg_zmq_commands(port: int, commands: list[str]) -> bool:
         lib.zmq_ctx_term(ctx)
 
 
+class DiscordAudioRouter:
+    """
+    2-way 48 kHz stereo S16LE bridge between the local `framelink-discord` container
+    (TCP 127.0.0.1:8096 speaker out, 127.0.0.1:8097 mic in), FrameLink's recording/streaming
+    AudioStreamBridge, and connected Windows clients (WS /ws/discord-audio-out & /ws/discord-audio-in).
+    """
+
+    def __init__(self, mixer_bridge: AudioStreamBridge, spk_port: int = 8096, mic_port: int = 8097) -> None:
+        self._mixer = mixer_bridge
+        self._spk_port = spk_port
+        self._mic_port = mic_port
+        self._running = True
+        self._sub_lock = threading.Lock()
+        self._subscribers: list[tuple[Any, Any]] = []  # (asyncio.AbstractEventLoop, asyncio.Queue)
+        self._mic_lock = threading.Lock()
+        self._mic_sock: socket.socket | None = None
+        self._mic_last_try = 0.0
+        self.mic_connected = False
+        self._spk_thread = threading.Thread(target=self._speaker_loop, daemon=True, name="discord-spk-rx")
+        self._spk_thread.start()
+
+    def subscribe_out(self, loop: Any, q: Any) -> None:
+        with self._sub_lock:
+            self._subscribers.append((loop, q))
+
+    def unsubscribe_out(self, q: Any) -> None:
+        with self._sub_lock:
+            self._subscribers = [(lp, qq) for (lp, qq) in self._subscribers if qq is not q]
+
+    def _speaker_loop(self) -> None:
+        chunk_bytes = 3840  # 20 ms @ 48 kHz stereo s16le
+        while self._running:
+            sock: socket.socket | None = None
+            try:
+                sock = socket.create_connection(("127.0.0.1", self._spk_port), timeout=2.0)
+                sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+                sock.settimeout(3.0)
+                buf = bytearray()
+                while self._running:
+                    data = sock.recv(4096)
+                    if not data:
+                        break
+                    buf.extend(data)
+                    while len(buf) >= chunk_bytes:
+                        pkt = bytes(buf[:chunk_bytes])
+                        del buf[:chunk_bytes]
+                        self._mixer.push_pcm(pkt)
+                        with self._sub_lock:
+                            subs = list(self._subscribers)
+                        for lp, qq in subs:
+                            def _enq(q_ref=qq, p_ref=pkt):
+                                if q_ref.full():
+                                    try:
+                                        q_ref.get_nowait()
+                                    except Exception:
+                                        pass
+                                try:
+                                    q_ref.put_nowait(p_ref)
+                                except Exception:
+                                    pass
+                            try:
+                                lp.call_soon_threadsafe(_enq)
+                            except Exception:
+                                pass
+            except OSError:
+                pass
+            finally:
+                self._mixer.set_connected(False)
+                if sock is not None:
+                    try:
+                        sock.close()
+                    except OSError:
+                        pass
+            if self._running:
+                time.sleep(1.2)
+
+    def push_mic_pcm(self, data: bytes) -> None:
+        if not data or not self._running:
+            return
+        with self._mic_lock:
+            if self._mic_sock is None:
+                now = time.monotonic()
+                if now - self._mic_last_try < 0.8:
+                    return
+                self._mic_last_try = now
+                try:
+                    s = socket.create_connection(("127.0.0.1", self._mic_port), timeout=0.5)
+                    s.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+                    s.settimeout(0.5)
+                    self._mic_sock = s
+                    self.mic_connected = True
+                except OSError:
+                    self.mic_connected = False
+                    return
+            try:
+                self._mic_sock.sendall(data)
+                self.mic_connected = True
+            except OSError:
+                try:
+                    self._mic_sock.close()
+                except OSError:
+                    pass
+                self._mic_sock = None
+                self.mic_connected = False
+
+    def set_mic_disconnected(self) -> None:
+        with self._mic_lock:
+            self.mic_connected = False
+
+    def stop(self) -> None:
+        self._running = False
+        with self._mic_lock:
+            if self._mic_sock is not None:
+                try:
+                    self._mic_sock.close()
+                except OSError:
+                    pass
+                self._mic_sock = None
+            self.mic_connected = False
+
+
 @dataclass
 class OutputPipeline:
     name: str
@@ -241,9 +362,11 @@ class MediaEngine:
         self._rec_scene_id: str = ""
         self._streams: dict[str, OutputPipeline] = {}
 
-        # Remote Windows audio bridges (Mic & Desktop Loopback) + Browser Overlay Renderer
+        # Remote Windows audio bridges (Mic, Desktop Loopback, & Server Discord Voice) + Browser Overlay Renderer
         self.mic_bridge = AudioStreamBridge("mic")
         self.desktop_bridge = AudioStreamBridge("desktop")
+        self.discord_bridge = AudioStreamBridge("discord")
+        self.discord_audio = DiscordAudioRouter(self.discord_bridge, spk_port=8096, mic_port=8097)
         self.browser_renderer = BrowserOverlayRenderer()
 
         # Live Stream Chat (YouTube / Twitch) & Streamer Tools
@@ -378,6 +501,8 @@ class MediaEngine:
             mic_vol = float(aud.get("mic_volume", 1.0))
             desk_muted = bool(aud.get("desktop_muted", False)) or brb_mute
             desk_vol = float(aud.get("desktop_volume", 1.0))
+            dc_muted = bool(aud.get("discord_muted", False)) or brb_mute
+            dc_vol = float(aud.get("discord_volume", 1.0))
             if self._hub is not None:
                 self._hub.audio_muted = hdmi_muted
                 self._hub.audio_volume = hdmi_vol
@@ -385,6 +510,8 @@ class MediaEngine:
             self.mic_bridge.volume = mic_vol
             self.desktop_bridge.muted = desk_muted
             self.desktop_bridge.volume = desk_vol
+            self.discord_bridge.muted = dc_muted
+            self.discord_bridge.volume = dc_vol
 
     def _load_markers(self) -> list[dict[str, Any]]:
         try:
@@ -951,8 +1078,9 @@ class MediaEngine:
         aud = self.config.get("audio", {})
         mic_on = bool(aud.get("mic_enabled", False))
         desk_on = bool(aud.get("desktop_bridge_enabled", False))
+        discord_on = bool(aud.get("discord_enabled", True))
 
-        if not mic_on and not desk_on:
+        if not mic_on and not desk_on and not discord_on:
             afilter = self._build_audio_filter(reset_pts=reset_pts)
             args = ["-map", "0:a:0?"]
             if afilter:
@@ -985,6 +1113,15 @@ class MediaEngine:
                 "-probesize", "32", "-analyzeduration", "0",
                 "-f", "s16le", "-ar", "48000", "-ac", "2",
                 "-thread_queue_size", "1024", "-i", f"tcp://127.0.0.1:{self.desktop_bridge.port}",
+            ])
+            mix_labels.append(f"[{idx}:a:0]")
+            idx += 1
+
+        if discord_on:
+            extra_in.extend([
+                "-probesize", "32", "-analyzeduration", "0",
+                "-f", "s16le", "-ar", "48000", "-ac", "2",
+                "-thread_queue_size", "1024", "-i", f"tcp://127.0.0.1:{self.discord_bridge.port}",
             ])
             mix_labels.append(f"[{idx}:a:0]")
             idx += 1
@@ -2198,6 +2335,10 @@ class MediaEngine:
                 "desktop_connected": self.desktop_bridge.connected,
                 "desktop_rms_l_db": self.desktop_bridge.rms_l_db,
                 "desktop_rms_r_db": self.desktop_bridge.rms_r_db,
+                "discord_connected": self.discord_bridge.connected,
+                "discord_rms_l_db": self.discord_bridge.rms_l_db,
+                "discord_rms_r_db": self.discord_bridge.rms_r_db,
+                "discord_mic_connected": self.discord_audio.mic_connected,
             },
             "recording": {
                 "active": rec_active or self._rec_paused,
@@ -2234,6 +2375,8 @@ class MediaEngine:
         self.stop_capture()
         self.overlay_landscape.stop()
         self.overlay_portrait.stop()
+        self.discord_audio.stop()
+        self.discord_bridge.stop()
         self.mic_bridge.stop()
         self.desktop_bridge.stop()
         self.browser_renderer.stop_all()

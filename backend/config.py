@@ -98,6 +98,9 @@ def default_config() -> dict[str, Any]:
             "desktop_bridge_enabled": False,
             "desktop_volume": 1.0,
             "desktop_muted": False,
+            "discord_enabled": True,
+            "discord_volume": 1.0,
+            "discord_muted": False,
             "sync_offset_ms": 0,
         },
         "recording": {

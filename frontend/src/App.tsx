@@ -12,6 +12,7 @@ import {
   Crosshair,
   Download,
   Edit3,
+  ExternalLink,
   Eye,
   EyeOff,
   Film,
@@ -61,7 +62,7 @@ import { CanvasStage } from "./components/CanvasStage";
 import { ChatHudModal } from "./components/ChatHudModal";
 import { ColorGradeModal, DEFAULT_VIDEO_COLOR } from "./components/ColorGradeModal";
 import { ContextMenu, type ContextMenuItem } from "./components/ContextMenu";
-import { DiscordModal } from "./components/DiscordModal";
+import { DiscordPanel, resolveDiscordUrls } from "./components/DiscordPanel";
 import { GameChatHud } from "./components/GameChatHud";
 import { InspectorDrawer } from "./components/InspectorDrawer";
 import { RecordingsModal } from "./components/RecordingsModal";
@@ -160,6 +161,7 @@ function StudioApp() {
   // Fully adjustable panel dimensions (persisted!)
   const [dockHeight, setDockHeight] = useState(() => loadSavedNum("fl_dock_h", DEFAULT_DOCK_HEIGHT, 145, 620));
   const [chatWidth, setChatWidth] = useState(() => loadSavedNum("fl_chat_w", DEFAULT_CHAT_WIDTH, 220, 560));
+  const [discordWidth, setDiscordWidth] = useState(() => loadSavedNum("fl_discord_w", 520, 320, 960));
   const [dockCols, setDockCols] = useState<number[]>(loadSavedCols);
   const [draggingSplit, setDraggingSplit] = useState<string | null>(null);
   const dockRef = useRef<HTMLElement>(null);
@@ -535,6 +537,47 @@ function StudioApp() {
     window.addEventListener("mouseup", onUp);
   };
 
+  const startDiscordWidthDrag = (e: React.MouseEvent) => {
+    e.preventDefault();
+    const startX = e.clientX;
+    const startW = discordWidth;
+    setDraggingSplit("discord-h");
+    const onMove = (ev: MouseEvent) => {
+      const maxW = Math.max(420, Math.floor(window.innerWidth * 0.68));
+      const next = Math.max(320, Math.min(maxW, startW + (startX - ev.clientX)));
+      setDiscordWidth(next);
+      try {
+        localStorage.setItem("fl_discord_w", String(Math.round(next)));
+      } catch {
+        /* ignore */
+      }
+    };
+    const onUp = () => {
+      setDraggingSplit(null);
+      window.removeEventListener("mousemove", onMove);
+      window.removeEventListener("mouseup", onUp);
+    };
+    window.addEventListener("mousemove", onMove);
+    window.addEventListener("mouseup", onUp);
+  };
+
+  const popOutDiscordWindow = () => {
+    const port = Number(localStorage.getItem("fl_discord_port") || "8095") || 8095;
+    const { vncUrl } = resolveDiscordUrls(port);
+    if (desktop) {
+      localApi
+        .discordPopout(vncUrl)
+        .then(() => {
+          setShowDiscord(false);
+          showToast("Opened Discord in separate low-RAM window");
+        })
+        .catch((e) => showToast(`Pop-out error: ${(e as Error).message}`));
+    } else {
+      window.open(vncUrl, "FrameLinkDiscord", "width=1080,height=680,menubar=no,toolbar=no");
+      setShowDiscord(false);
+    }
+  };
+
   const startDockColDrag = (idx: number, e: React.MouseEvent) => {
     e.preventDefault();
     const totalW = dockRef.current?.getBoundingClientRect().width || window.innerWidth;
@@ -754,9 +797,14 @@ function StudioApp() {
           ]
         : []),
       {
-        label: "Remote Discord (Server Hosted)...",
+        label: showDiscord ? "Close Discord Dock Panel" : "Open Discord Dock Panel",
         icon: <MessageCircle className="w-3.5 h-3.5" />,
-        onClick: () => setShowDiscord(true),
+        onClick: () => setShowDiscord((v) => !v),
+      },
+      {
+        label: "Pop Out Discord in Separate Window",
+        icon: <ExternalLink className="w-3.5 h-3.5" />,
+        onClick: popOutDiscordWindow,
       },
       {
         label: "Video Color Grading (Brightness / Contrast / Vibrance)...",
@@ -836,7 +884,7 @@ function StudioApp() {
             </span>
           )}
           <span className="font-semibold text-[#cbd2de]">FrameLink</span>
-          <span className="font-mono">v{local?.app_version || "1.8.0"}</span>
+          <span className="font-mono">v{local?.app_version || "1.9.0"}</span>
         </div>
       </nav>
 
@@ -914,13 +962,18 @@ function StudioApp() {
           {desktop ? (
             <>
               <button
-                onClick={() => setShowDiscord(true)}
+                onClick={() => setShowDiscord((v) => !v)}
                 className={`flex items-center gap-1 px-2 py-1 app-btn ${
-                  showDiscord ? "!bg-[#4f46e5] !border-[#818cf8] !text-white" : ""
+                  showDiscord || local?.discord_popout_open
+                    ? "!bg-[#4f46e5] !border-[#818cf8] !text-white"
+                    : ""
                 }`}
-                title="Open Server-Hosted Discord Inside FrameLink (0% load when closed)"
+                title="Toggle Docked Discord Panel (0% load when closed; click Pop Out inside for a separate window)"
               >
-                <MessageCircle className="w-3.5 h-3.5 text-[#818cf8]" /> Discord
+                <MessageCircle className="w-3.5 h-3.5 text-[#a5b4fc]" />
+                {local?.audio.discord_listen_ws_connected || local?.audio.discord_mic_ws_connected
+                  ? "Discord ●"
+                  : "Discord"}
               </button>
               <button
                 onClick={() => setShowWindowCapture(true)}
@@ -1102,6 +1155,27 @@ function StudioApp() {
             onToast={showToast}
             onClose={() => setShowColorModal(false)}
           />
+        )}
+
+        {/* Resizable Horizontal Splitter + Docked Remote Discord Panel (Unmounts when closed -> 0% RAM!) */}
+        {showDiscord && (
+          <>
+            <div
+              onMouseDown={startDiscordWidthDrag}
+              className={`splitter-h ${draggingSplit === "discord-h" ? "dragging" : ""}`}
+              title="Drag to resize Discord panel"
+            />
+            <DiscordPanel
+              width={discordWidth}
+              desktop={desktop}
+              localAudio={local?.audio}
+              configAudio={config?.audio}
+              statusAudio={status?.audio}
+              onUpdateServerAudio={updateAudio}
+              onToast={showToast}
+              onClose={() => setShowDiscord(false)}
+            />
+          </>
         )}
 
         {/* Resizable Horizontal Splitter for Chat Sidebar */}
@@ -1484,6 +1558,20 @@ function StudioApp() {
                 },
               },
               {
+                label: `Discord Voice (Rec/Stream)${status?.audio.discord_connected ? " ●" : ""}`,
+                muted: Boolean(config?.audio.discord_muted) || config?.audio.discord_enabled === false,
+                vol: config?.audio.discord_volume ?? 1,
+                dbL: status?.audio.discord_rms_l_db ?? -90,
+                dbR: status?.audio.discord_rms_r_db ?? -90,
+                onMute: () =>
+                  updateAudio(
+                    config?.audio.discord_enabled === false
+                      ? { discord_enabled: true, discord_muted: false }
+                      : { discord_muted: !config?.audio.discord_muted }
+                  ),
+                onVol: (v: number) => updateAudio({ discord_enabled: true, discord_volume: v }),
+              },
+              {
                 label: `Desktop Bridge${status?.audio.desktop_connected ? " ●" : ""}`,
                 muted: Boolean(config?.audio.desktop_muted),
                 vol: config?.audio.desktop_volume ?? 1,
@@ -1766,8 +1854,6 @@ function StudioApp() {
           onClose={() => setShowUbuntuSetup(false)}
         />
       )}
-
-      {showDiscord && <DiscordModal onToast={showToast} onClose={() => setShowDiscord(false)} />}
 
       {showUpdater && (
         <UpdaterModal

@@ -112,7 +112,26 @@ fn spawn_hotkey_executor(rt: Arc<AppRuntime>, rx: mpsc::Receiver<HotkeyTrigger>)
                         c.mic_muted = !c.mic_muted;
                         muted_now = c.mic_muted;
                     });
+                    rt.persist_prefs();
                     rt.push_toast(if muted_now { "Windows Mic Muted" } else { "Windows Mic Unmuted" });
+                }
+                HotkeyTrigger::Action(ShortcutAction::MuteDiscordMic) => {
+                    let mut muted_now = false;
+                    rt.audio.update_cfg(|c| {
+                        c.discord_mic_muted = !c.discord_mic_muted;
+                        muted_now = c.discord_mic_muted;
+                    });
+                    rt.persist_prefs();
+                    rt.push_toast(if muted_now { "Discord Mic Muted" } else { "Discord Mic Live" });
+                }
+                HotkeyTrigger::Action(ShortcutAction::MuteDiscordListen) => {
+                    let mut muted_now = false;
+                    rt.audio.update_cfg(|c| {
+                        c.discord_listen_muted = !c.discord_listen_muted;
+                        muted_now = c.discord_listen_muted;
+                    });
+                    rt.persist_prefs();
+                    rt.push_toast(if muted_now { "Discord Deafened" } else { "Discord Audio Unmuted" });
                 }
                 HotkeyTrigger::Action(ShortcutAction::ToggleWindowCapture) => {
                     let mut enabled_now = false;
@@ -418,6 +437,12 @@ fn main() {
         c.hdmi_target_device = prefs.hdmi_target_device.clone();
         c.send_desktop_to_ubuntu = prefs.send_desktop_to_ubuntu;
         c.splitter_gain = prefs.splitter_gain;
+        c.send_mic_to_discord = prefs.send_mic_to_discord;
+        c.discord_mic_muted = prefs.discord_mic_muted;
+        c.discord_listen_enabled = prefs.discord_listen_enabled;
+        c.discord_listen_device = prefs.discord_listen_device.clone();
+        c.discord_listen_gain = prefs.discord_listen_gain;
+        c.discord_listen_muted = prefs.discord_listen_muted;
     });
 
     let hk_bindings = Arc::new(Mutex::new(HotkeyBindings {
@@ -481,6 +506,7 @@ fn main() {
         media,
         win_cap: win_cap.clone(),
         hud: Mutex::new(hud_state),
+        discord_popout_open: AtomicBool::new(false),
         toast: Mutex::new((0, String::new())),
         proxy,
     });
@@ -521,6 +547,7 @@ fn main() {
     let _main_webview = main_wb.build(&main_window).expect("Failed to initialize WebView2");
 
     let mut hud_slot: Option<(Window, WebView)> = None;
+    let mut discord_slot: Option<(Window, WebView)> = None;
     let main_id = main_window.id();
 
     event_loop.run(move |event, elwt, control_flow| {
@@ -534,11 +561,17 @@ fn main() {
                         wc_stop.store(true, Ordering::Relaxed);
                         rt.net.stop_flag.store(true, Ordering::Relaxed);
                         hud_slot = None;
+                        discord_slot = None;
                         *control_flow = ControlFlow::Exit;
                     } else if let Some((ref hw, _)) = hud_slot {
                         if hw.id() == window_id {
                             rt.hud.lock().unwrap().visible = false;
                             hud_slot = None;
+                        }
+                    } else if let Some((ref dw, _)) = discord_slot {
+                        if dw.id() == window_id {
+                            rt.discord_popout_open.store(false, Ordering::Relaxed);
+                            discord_slot = None;
                         }
                     }
                 }
@@ -596,6 +629,38 @@ fn main() {
                 if let Some((ref hw, _)) = hud_slot {
                     let _ = hw.drag_resize_window(ResizeDirection::SouthEast);
                 }
+            }
+            Event::UserEvent(AppEvent::OpenDiscordWindow(url)) => {
+                if let Some((ref dw, _)) = discord_slot {
+                    dw.set_minimized(false);
+                    dw.set_focus();
+                } else {
+                    let mut db = WindowBuilder::new()
+                        .with_title("FrameLink — Remote Discord")
+                        .with_inner_size(LogicalSize::new(1080.0, 680.0))
+                        .with_min_inner_size(LogicalSize::new(520.0, 420.0));
+                    if let Some(icon) = decode_window_icon() {
+                        db = db.with_window_icon(Some(icon));
+                    }
+                    if let Ok(dw) = db.build(elwt) {
+                        let dwb = WebViewBuilder::new_with_web_context(&mut web_ctx)
+                            .with_devtools(false)
+                            .with_background_color((30, 31, 34, 255))
+                            .with_url(&url);
+                        #[cfg(windows)]
+                        let dwb = dwb
+                            .with_additional_browser_args(low_ram_webview_args())
+                            .with_browser_accelerator_keys(false);
+                        if let Ok(dwv) = dwb.build(&dw) {
+                            discord_slot = Some((dw, dwv));
+                            rt.discord_popout_open.store(true, Ordering::Relaxed);
+                        }
+                    }
+                }
+            }
+            Event::UserEvent(AppEvent::CloseDiscordWindow) => {
+                discord_slot = None;
+                rt.discord_popout_open.store(false, Ordering::Relaxed);
             }
             _ => {}
         }

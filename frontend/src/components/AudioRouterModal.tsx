@@ -300,8 +300,112 @@ export const AudioRouterModal: React.FC<Props> = ({ audio, onToast, onClose }) =
             {audio.mic_error && <div className="text-[11px] text-[#f87171]">{audio.mic_error}</div>}
           </div>
 
+          {/* 3. Server-Hosted Discord 2-Way LAN Voice Bridge */}
+          <div className="p-3.5 rounded-[3px] bg-[#21242b] border border-[#2f3542] space-y-3">
+            <div className="flex items-center justify-between gap-2">
+              <div>
+                <div className="font-semibold text-[#e2e5eb] flex items-center gap-1.5">
+                  <Headphones className="w-3.5 h-3.5 text-[#818cf8]" /> Remote Discord 2-Way Voice Bridge (Low-RAM Native WASAPI)
+                </div>
+                <p className="text-[11px] text-[#9aa1ae] mt-0.5">
+                  Send your Windows Mic to server-hosted Discord and play your friends&apos; voice straight into your headphones with &lt;1% CPU.
+                </p>
+              </div>
+              <span
+                className={`px-2 py-0.5 rounded-[2px] text-[10px] font-mono shrink-0 ${
+                  audio.discord_listen_ws_connected || audio.discord_mic_ws_connected
+                    ? "bg-[#15803d]/35 text-[#86efac] border border-[#22c55e]/50"
+                    : "bg-[#181a1f] text-[#7c8494] border border-[#2d323d]"
+                }`}
+              >
+                {audio.discord_listen_ws_connected ? "VOICE LINKED" : "STANDBY"}
+              </span>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-4">
+              <label className="flex items-center gap-2 cursor-pointer text-[#e2e5eb]">
+                <input
+                  type="checkbox"
+                  checked={Boolean(cfg.send_mic_to_discord)}
+                  onChange={(e) => setCfg({ send_mic_to_discord: e.target.checked })}
+                  className="w-3.5 h-3.5 accent-[#22c55e]"
+                />
+                <span>
+                  <b>Send Windows Mic → Discord</b>{" "}
+                  <span className="text-[#86efac] text-[10px]">
+                    {audio.discord_mic_ws_connected ? "(Connected ●)" : ""}
+                  </span>
+                </span>
+              </label>
+
+              <label className="flex items-center gap-2 cursor-pointer text-[#e2e5eb]">
+                <input
+                  type="checkbox"
+                  checked={cfg.discord_listen_enabled !== false}
+                  onChange={(e) => setCfg({ discord_listen_enabled: e.target.checked })}
+                  className="w-3.5 h-3.5 accent-[#3b82f6]"
+                />
+                <span>
+                  <b>Hear Discord Friends on Windows</b>{" "}
+                  <span className="text-[#93c5fd] text-[10px]">
+                    {audio.discord_listen_ws_connected ? "(Playing ●)" : ""}
+                  </span>
+                </span>
+              </label>
+            </div>
+
+            <div className="grid grid-cols-2 gap-3">
+              <label className="space-y-1">
+                <span className="text-[11px] text-[#cbd2de]">Play Discord Voice On (Headphones)</span>
+                <select
+                  value={cfg.discord_listen_device || ""}
+                  onChange={(e) => setCfg({ discord_listen_device: e.target.value })}
+                  className="w-full studio-input px-2 py-1.5"
+                >
+                  <option value="">Default Windows Headphones / Speakers</option>
+                  {audio.output_devices.map((d) => (
+                    <option key={d} value={d}>{d}</option>
+                  ))}
+                </select>
+              </label>
+
+              <label className="space-y-1">
+                <div className="flex justify-between text-[11px] text-[#cbd2de]">
+                  <span>Discord Friends Volume (Your Ears)</span>
+                  <span className="font-mono text-[#93c5fd]">{Math.round((cfg.discord_listen_gain ?? 1) * 100)}%</span>
+                </div>
+                <input
+                  type="range"
+                  min={0}
+                  max={2}
+                  step={0.05}
+                  value={cfg.discord_listen_gain ?? 1}
+                  onChange={(e) => setCfg({ discord_listen_gain: Number(e.target.value) })}
+                  className="w-full"
+                />
+              </label>
+            </div>
+
+            <div className="space-y-1">
+              <div className="flex justify-between text-[10px] font-mono text-[#9aa1ae]">
+                <span>DISCORD VOICE INCOMING</span>
+                <span>{(audio.discord_listen_rms_db ?? -90).toFixed(0)} dB</span>
+              </div>
+              <div className="h-1.5 bg-[#111317] overflow-hidden">
+                <div
+                  className="h-full bg-gradient-to-r from-[#16a34a] via-[#eab308] to-[#dc2626] transition-all duration-75"
+                  style={{ width: `${cfg.discord_listen_muted ? 0 : dbPct(audio.discord_listen_rms_db ?? -90)}%` }}
+                />
+              </div>
+            </div>
+
+            {audio.discord_listen_error && (
+              <div className="text-[11px] text-[#f87171]">{audio.discord_listen_error}</div>
+            )}
+          </div>
+
           <div className="text-[10px] text-[#8d96a6] px-1">
-            All Audio Router toggles, Mic levels, Y-Splitter devices, and boost settings are saved automatically in %AppData%\FrameLink\settings.ini and restored on every launch.
+            All Audio Router toggles, Mic levels, Discord Voice I/O, Y-Splitter devices, and boost settings are saved automatically in %AppData%\FrameLink\settings.ini and restored on every launch.
           </div>
         </div>
       </div>

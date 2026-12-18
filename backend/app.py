@@ -57,7 +57,7 @@ async def lifespan(app: FastAPI):
     engine.shutdown()
 
 
-SERVER_VERSION = "1.8.0"
+SERVER_VERSION = "1.9.0"
 GITHUB_RELEASES_API = "https://api.github.com/repos/Flaxa-Technologies/framelink/releases/latest"
 
 app = FastAPI(title="FrameLink", version=SERVER_VERSION, lifespan=lifespan)
@@ -739,6 +739,41 @@ async def ws_audio_in(websocket: WebSocket, channel: str) -> None:
         logger.debug("Audio-in %s closed: %s", channel, exc)
     finally:
         bridge.set_connected(False)
+
+
+@app.websocket("/ws/discord-audio-in")
+async def ws_discord_audio_in(websocket: WebSocket) -> None:
+    """Receives 48 kHz stereo S16LE Windows Mic PCM and routes it to Discord's virtual mic."""
+    await websocket.accept()
+    try:
+        while True:
+            data = await websocket.receive_bytes()
+            engine.discord_audio.push_mic_pcm(data)
+    except WebSocketDisconnect:
+        pass
+    except Exception as exc:
+        logger.debug("Discord audio-in closed: %s", exc)
+    finally:
+        engine.discord_audio.set_mic_disconnected()
+
+
+@app.websocket("/ws/discord-audio-out")
+async def ws_discord_audio_out(websocket: WebSocket) -> None:
+    """Streams 48 kHz stereo S16LE Discord voice from Ubuntu to Windows headphones."""
+    await websocket.accept()
+    loop = asyncio.get_running_loop()
+    q: asyncio.Queue[bytes] = asyncio.Queue(maxsize=8)
+    engine.discord_audio.subscribe_out(loop, q)
+    try:
+        while True:
+            pkt = await q.get()
+            await websocket.send_bytes(pkt)
+    except WebSocketDisconnect:
+        pass
+    except Exception as exc:
+        logger.debug("Discord audio-out closed: %s", exc)
+    finally:
+        engine.discord_audio.unsubscribe_out(q)
 
 
 _server_update_lock = threading.Lock()

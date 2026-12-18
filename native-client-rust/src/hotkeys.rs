@@ -38,6 +38,8 @@ pub enum ShortcutAction {
     StreamPortToggle,
     MuteMaster,
     MuteMic,
+    MuteDiscordMic,
+    MuteDiscordListen,
     NextScene,
     ToggleChatHud,
     ToggleChatHudLock,
@@ -48,13 +50,15 @@ pub enum ShortcutAction {
 }
 
 impl ShortcutAction {
-    pub const ALL: [ShortcutAction; 13] = [
+    pub const ALL: [ShortcutAction; 15] = [
         Self::RecToggle,
         Self::RecPause,
         Self::StreamLandToggle,
         Self::StreamPortToggle,
         Self::MuteMaster,
         Self::MuteMic,
+        Self::MuteDiscordMic,
+        Self::MuteDiscordListen,
         Self::NextScene,
         Self::ToggleChatHud,
         Self::ToggleChatHudLock,
@@ -72,6 +76,8 @@ impl ShortcutAction {
             Self::StreamPortToggle => "hotkey_stream_port",
             Self::MuteMaster => "hotkey_mute_master",
             Self::MuteMic => "hotkey_mute_mic",
+            Self::MuteDiscordMic => "hotkey_mute_discord_mic",
+            Self::MuteDiscordListen => "hotkey_mute_discord_listen",
             Self::NextScene => "hotkey_next_scene",
             Self::ToggleChatHud => "hotkey_toggle_chat_hud",
             Self::ToggleChatHudLock => "hotkey_toggle_chat_lock",
@@ -90,6 +96,8 @@ impl ShortcutAction {
             Self::StreamPortToggle => "Start / Stop Vertical Stream (9:16)",
             Self::MuteMaster => "Mute / Unmute HDMI Audio",
             Self::MuteMic => "Mute / Unmute Windows Mic",
+            Self::MuteDiscordMic => "Mute / Unmute Mic to Discord",
+            Self::MuteDiscordListen => "Deafen / Mute Discord Friends",
             Self::NextScene => "Next Scene",
             Self::ToggleChatHud => "Show / Hide On-Game Chat HUD",
             Self::ToggleChatHudLock => "Lock / Unlock Game Chat Click-Through",
@@ -172,6 +180,8 @@ pub fn default_shortcuts() -> HashMap<ShortcutAction, Option<KeyCombo>> {
     m.insert(ShortcutAction::StreamPortToggle, None);
     m.insert(ShortcutAction::MuteMaster, Some(KeyCombo { ctrl: true, alt: false, shift: true, vk: b'M' as i32 }));
     m.insert(ShortcutAction::MuteMic, None);
+    m.insert(ShortcutAction::MuteDiscordMic, None);
+    m.insert(ShortcutAction::MuteDiscordListen, None);
     m.insert(ShortcutAction::NextScene, None);
     m.insert(ShortcutAction::ToggleChatHud, Some(KeyCombo { ctrl: true, alt: false, shift: true, vk: b'C' as i32 }));
     m.insert(ShortcutAction::ToggleChatHudLock, Some(KeyCombo { ctrl: true, alt: false, shift: true, vk: b'L' as i32 }));
@@ -243,6 +253,12 @@ pub struct ClientPrefs {
     pub hdmi_target_device: String,
     pub send_desktop_to_ubuntu: bool,
     pub splitter_gain: f32,
+    pub send_mic_to_discord: bool,
+    pub discord_mic_muted: bool,
+    pub discord_listen_enabled: bool,
+    pub discord_listen_device: String,
+    pub discord_listen_gain: f32,
+    pub discord_listen_muted: bool,
     pub mic_noise_gate_db: f32,
     pub download_dir: String,
     pub wc_target_monitor: String,
@@ -292,6 +308,12 @@ pub fn load_client_prefs(path: &Path) -> ClientPrefs {
         hdmi_target_device: String::new(),
         send_desktop_to_ubuntu: false,
         splitter_gain: 1.0,
+        send_mic_to_discord: false,
+        discord_mic_muted: false,
+        discord_listen_enabled: true,
+        discord_listen_device: String::new(),
+        discord_listen_gain: 1.0,
+        discord_listen_muted: false,
         mic_noise_gate_db: -90.0,
         download_dir: String::new(),
         wc_target_monitor: String::new(),
@@ -355,6 +377,16 @@ pub fn load_client_prefs(path: &Path) -> ClientPrefs {
                         prefs.splitter_gain = g.clamp(0.0, 2.0);
                     }
                 }
+                "send_mic_to_discord" => prefs.send_mic_to_discord = val == "true",
+                "discord_mic_muted" => prefs.discord_mic_muted = val == "true",
+                "discord_listen_enabled" => prefs.discord_listen_enabled = val != "false",
+                "discord_listen_device" => prefs.discord_listen_device = val.to_string(),
+                "discord_listen_gain" => {
+                    if let Ok(g) = val.parse::<f32>() {
+                        prefs.discord_listen_gain = g.clamp(0.0, 2.0);
+                    }
+                }
+                "discord_listen_muted" => prefs.discord_listen_muted = val == "true",
                 "download_dir" if !val.is_empty() => prefs.download_dir = val.to_string(),
                 "wc_target_monitor" => prefs.wc_target_monitor = val.to_string(),
                 "wc_client_area_only" => prefs.wc_client_area_only = val != "false",
@@ -443,7 +475,7 @@ pub fn load_client_prefs(path: &Path) -> ClientPrefs {
 
 pub fn save_client_prefs(path: &Path, prefs: &ClientPrefs) {
     let mut out = format!(
-        "server={}\nmic_enabled={}\nmic_device={}\nmic_gain={:.2}\nmic_muted={}\nmic_compressor={}\nroute_mic_to_hdmi={}\nsend_mic_to_ubuntu={}\nsplitter_enabled={}\nloopback_device={}\nhdmi_target_device={}\nsend_desktop_to_ubuntu={}\nsplitter_gain={:.2}\nmic_noise_gate_db={:.0}\ndownload_dir={}\nwc_target_monitor={}\nwc_client_area_only={}\nwc_stretch_fill={}\nwc_auto_switch_display={}\ndock_height={:.0}\npreview_fps={}\nchat_platform={}\nchat_target={}\nchat_hud_opacity={:.2}\nchat_hud_bg_color={}\nchat_hud_msg_bg_color={}\nchat_hud_msg_bg_opacity={:.2}\nchat_hud_text_color={}\nchat_hud_author_color={}\nchat_hud_use_custom_author_color={}\nchat_hud_border_color={}\nchat_hud_show_border={}\nchat_hud_text_shadow={}\nchat_hud_font_size={:.0}\nchat_hud_font_bold={}\nchat_hud_compact={}\nchat_hud_show_badges={}\nchat_hud_show_stats={}\nchat_hud_align={}\nchat_hud_corner_radius={:.0}\n",
+        "server={}\nmic_enabled={}\nmic_device={}\nmic_gain={:.2}\nmic_muted={}\nmic_compressor={}\nroute_mic_to_hdmi={}\nsend_mic_to_ubuntu={}\nsplitter_enabled={}\nloopback_device={}\nhdmi_target_device={}\nsend_desktop_to_ubuntu={}\nsplitter_gain={:.2}\nsend_mic_to_discord={}\ndiscord_mic_muted={}\ndiscord_listen_enabled={}\ndiscord_listen_device={}\ndiscord_listen_gain={:.2}\ndiscord_listen_muted={}\nmic_noise_gate_db={:.0}\ndownload_dir={}\nwc_target_monitor={}\nwc_client_area_only={}\nwc_stretch_fill={}\nwc_auto_switch_display={}\ndock_height={:.0}\npreview_fps={}\nchat_platform={}\nchat_target={}\nchat_hud_opacity={:.2}\nchat_hud_bg_color={}\nchat_hud_msg_bg_color={}\nchat_hud_msg_bg_opacity={:.2}\nchat_hud_text_color={}\nchat_hud_author_color={}\nchat_hud_use_custom_author_color={}\nchat_hud_border_color={}\nchat_hud_show_border={}\nchat_hud_text_shadow={}\nchat_hud_font_size={:.0}\nchat_hud_font_bold={}\nchat_hud_compact={}\nchat_hud_show_badges={}\nchat_hud_show_stats={}\nchat_hud_align={}\nchat_hud_corner_radius={:.0}\n",
         prefs.server_addr.trim(),
         prefs.mic_enabled,
         prefs.mic_device,
@@ -457,6 +489,12 @@ pub fn save_client_prefs(path: &Path, prefs: &ClientPrefs) {
         prefs.hdmi_target_device,
         prefs.send_desktop_to_ubuntu,
         prefs.splitter_gain,
+        prefs.send_mic_to_discord,
+        prefs.discord_mic_muted,
+        prefs.discord_listen_enabled,
+        prefs.discord_listen_device,
+        prefs.discord_listen_gain,
+        prefs.discord_listen_muted,
         prefs.mic_noise_gate_db,
         prefs.download_dir,
         prefs.wc_target_monitor,
