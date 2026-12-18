@@ -122,6 +122,10 @@ export const api = {
   checkServerUpdate: () => req<ServerUpdateState>(serverUrl("/api/system/update/check"), { method: "POST" }),
   applyServerUpdate: (force = false) =>
     req<ServerUpdateState>(serverUrl(`/api/system/update/apply?force=${force ? "true" : "false"}`), { method: "POST" }),
+
+  discordStatus: (port = 8095) =>
+    req<{ running: boolean; port: number }>(serverUrl(`/api/discord/status?port=${port}`)),
+  discordRestart: () => req<{ ok: boolean }>(serverUrl("/api/discord/restart"), { method: "POST" }),
 };
 
 export interface ServerUpdateState {

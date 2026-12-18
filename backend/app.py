@@ -57,7 +57,7 @@ async def lifespan(app: FastAPI):
     engine.shutdown()
 
 
-SERVER_VERSION = "1.7.0"
+SERVER_VERSION = "1.8.0"
 GITHUB_RELEASES_API = "https://api.github.com/repos/Flaxa-Technologies/framelink/releases/latest"
 
 app = FastAPI(title="FrameLink", version=SERVER_VERSION, lifespan=lifespan)
@@ -73,6 +73,29 @@ app.add_middleware(
 @app.get("/api/health")
 def health() -> dict[str, Any]:
     return {"ok": True, "product": "FrameLink", "version": SERVER_VERSION, "capture_running": engine.get_status()["capture"]["running"]}
+
+
+@app.get("/api/discord/status")
+def discord_status(port: int = Query(default=8095, ge=1024, le=65535)) -> dict[str, Any]:
+    import socket as _sock
+    running = False
+    try:
+        with _sock.create_connection(("127.0.0.1", port), timeout=0.4):
+            running = True
+    except OSError:
+        running = False
+    return {"running": running, "port": port}
+
+
+@app.post("/api/discord/restart")
+def discord_restart() -> dict[str, Any]:
+    try:
+        res = subprocess.run(["docker", "restart", "framelink-discord"], capture_output=True, text=True, timeout=20)
+        if res.returncode != 0:
+            raise HTTPException(status_code=500, detail=(res.stderr or "Failed to restart remote Discord container").strip())
+        return {"ok": True}
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail="Docker not installed on capture server") from exc
 
 
 @app.get("/download/FrameLinkSetup.exe")

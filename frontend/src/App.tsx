@@ -24,6 +24,7 @@ import {
   Lock,
   LockOpen,
   Maximize2,
+  MessageCircle,
   MessageSquare,
   Mic,
   Monitor,
@@ -60,6 +61,7 @@ import { CanvasStage } from "./components/CanvasStage";
 import { ChatHudModal } from "./components/ChatHudModal";
 import { ColorGradeModal, DEFAULT_VIDEO_COLOR } from "./components/ColorGradeModal";
 import { ContextMenu, type ContextMenuItem } from "./components/ContextMenu";
+import { DiscordModal } from "./components/DiscordModal";
 import { GameChatHud } from "./components/GameChatHud";
 import { InspectorDrawer } from "./components/InspectorDrawer";
 import { RecordingsModal } from "./components/RecordingsModal";
@@ -147,6 +149,7 @@ function StudioApp() {
   const [showUbuntuSetup, setShowUbuntuSetup] = useState(false);
   const [showUpdater, setShowUpdater] = useState(false);
   const [showWindowCapture, setShowWindowCapture] = useState(false);
+  const [showDiscord, setShowDiscord] = useState(false);
   const [openMenu, setOpenMenu] = useState<string | null>(null);
   const [ctxMenu, setCtxMenu] = useState<{ x: number; y: number; items: ContextMenuItem[] } | null>(null);
 
@@ -751,6 +754,11 @@ function StudioApp() {
           ]
         : []),
       {
+        label: "Remote Discord (Server Hosted)...",
+        icon: <MessageCircle className="w-3.5 h-3.5" />,
+        onClick: () => setShowDiscord(true),
+      },
+      {
         label: "Video Color Grading (Brightness / Contrast / Vibrance)...",
         icon: <Sliders className="w-3.5 h-3.5" />,
         onClick: () => setShowColorModal(true),
@@ -828,7 +836,7 @@ function StudioApp() {
             </span>
           )}
           <span className="font-semibold text-[#cbd2de]">FrameLink</span>
-          <span className="font-mono">v{local?.app_version || "1.7.0"}</span>
+          <span className="font-mono">v{local?.app_version || "1.8.0"}</span>
         </div>
       </nav>
 
@@ -905,6 +913,15 @@ function StudioApp() {
 
           {desktop ? (
             <>
+              <button
+                onClick={() => setShowDiscord(true)}
+                className={`flex items-center gap-1 px-2 py-1 app-btn ${
+                  showDiscord ? "!bg-[#4f46e5] !border-[#818cf8] !text-white" : ""
+                }`}
+                title="Open Server-Hosted Discord Inside FrameLink (0% load when closed)"
+              >
+                <MessageCircle className="w-3.5 h-3.5 text-[#818cf8]" /> Discord
+              </button>
               <button
                 onClick={() => setShowWindowCapture(true)}
                 className={`flex items-center gap-1 px-2 py-1 app-btn ${
@@ -1749,6 +1766,8 @@ function StudioApp() {
           onClose={() => setShowUbuntuSetup(false)}
         />
       )}
+
+      {showDiscord && <DiscordModal onToast={showToast} onClose={() => setShowDiscord(false)} />}
 
       {showUpdater && (
         <UpdaterModal
