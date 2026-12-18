@@ -1129,10 +1129,11 @@ dependencies = [
 
 [[package]]
 name = "framelink-client"
-version = "1.2.0"
+version = "1.2.1"
 dependencies = [
  "cpal",
  "image",
+ "native-tls",
  "rfd",
  "serde",
  "serde_json",

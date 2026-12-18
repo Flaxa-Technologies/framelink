@@ -1,13 +1,18 @@
 from __future__ import annotations
 
 import asyncio
+import json as _json
 import logging
 import os
 import queue
 import shutil
+import signal
 import struct
 import subprocess
+import sys
 import threading
+import time
+import urllib.request
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
@@ -52,7 +57,10 @@ async def lifespan(app: FastAPI):
     engine.shutdown()
 
 
-app = FastAPI(title="FrameLink", version="1.2.0", lifespan=lifespan)
+SERVER_VERSION = "1.2.1"
+GITHUB_RELEASES_API = "https://api.github.com/repos/Flaxa-Technologies/framelink/releases/latest"
+
+app = FastAPI(title="FrameLink", version=SERVER_VERSION, lifespan=lifespan)
 
 app.add_middleware(
     CORSMiddleware,
@@ -64,7 +72,7 @@ app.add_middleware(
 
 @app.get("/api/health")
 def health() -> dict[str, Any]:
-    return {"ok": True, "product": "FrameLink", "version": "1.2.0", "capture_running": engine.get_status()["capture"]["running"]}
+    return {"ok": True, "product": "FrameLink", "version": SERVER_VERSION, "capture_running": engine.get_status()["capture"]["running"]}
 
 
 @app.get("/download/FrameLinkSetup.exe")
@@ -673,6 +681,164 @@ async def ws_audio_in(websocket: WebSocket, channel: str) -> None:
         logger.debug("Audio-in %s closed: %s", channel, exc)
     finally:
         bridge.set_connected(False)
+
+
+_server_update_lock = threading.Lock()
+_server_update_state: dict[str, Any] = {
+    "current_version": SERVER_VERSION,
+    "latest_version": "",
+    "update_available": False,
+    "up_to_date": False,
+    "checking": False,
+    "updating": False,
+    "restarting": False,
+    "status_msg": "",
+    "release_notes": "",
+    "error": None,
+    "logs": [],
+}
+
+
+def _parse_semver(ver: str) -> tuple[int, int, int]:
+    clean = (ver or "").strip().lstrip("vV")
+    nums: list[int] = []
+    for part in clean.split(".")[:3]:
+        digits = "".join(ch for ch in part if ch.isdigit())
+        nums.append(int(digits) if digits else 0)
+    while len(nums) < 3:
+        nums.append(0)
+    return (nums[0], nums[1], nums[2])
+
+
+def _server_update_log(msg: str) -> None:
+    with _server_update_lock:
+        _server_update_state["status_msg"] = msg
+        logs = _server_update_state["logs"]
+        logs.append(msg)
+        if len(logs) > 120:
+            del logs[:-120]
+
+
+def _run_server_update_check() -> None:
+    try:
+        req = urllib.request.Request(
+            GITHUB_RELEASES_API,
+            headers={
+                "Accept": "application/vnd.github+json",
+                "User-Agent": f"FrameLink-Server/{SERVER_VERSION}",
+            },
+        )
+        with urllib.request.urlopen(req, timeout=12) as resp:
+            data = _json.loads(resp.read().decode("utf-8"))
+        tag = str(data.get("tag_name") or "").strip()
+        latest = tag.lstrip("vV")
+        notes = str(data.get("body") or "")
+        newer = bool(latest) and _parse_semver(latest) > _parse_semver(SERVER_VERSION)
+        with _server_update_lock:
+            _server_update_state["checking"] = False
+            _server_update_state["latest_version"] = latest
+            _server_update_state["release_notes"] = notes
+            _server_update_state["update_available"] = newer
+            _server_update_state["up_to_date"] = not newer
+            _server_update_state["error"] = None
+            _server_update_state["status_msg"] = (
+                f"Ubuntu Server update v{latest} available!" if newer else f"Ubuntu Server v{SERVER_VERSION} is up to date"
+            )
+    except Exception as exc:
+        with _server_update_lock:
+            _server_update_state["checking"] = False
+            _server_update_state["error"] = f"Check failed: {exc}"
+
+
+def _run_server_update_apply() -> None:
+    try:
+        if not (BASE_DIR / ".git").exists():
+            raise RuntimeError(f"Git repository not found at {BASE_DIR}; re-run Ubuntu Setup Wizard to enable 1-click updates.")
+
+        _server_update_log("[1/3] Fetching latest FrameLink release from GitHub...")
+        for args in (
+            ["git", "-C", str(BASE_DIR), "fetch", "--depth=1", "origin", "main"],
+            ["git", "-C", str(BASE_DIR), "reset", "--hard", "origin/main"],
+        ):
+            proc = subprocess.run(args, capture_output=True, text=True, timeout=120)
+            out = (proc.stdout + "\n" + proc.stderr).strip()
+            for line in out.splitlines():
+                if line.strip():
+                    _server_update_log(f"  {line.strip()}")
+            if proc.returncode != 0:
+                raise RuntimeError(f"Command failed ({' '.join(args)}): {out}")
+
+        req_file = BASE_DIR / "requirements.txt"
+        if req_file.exists():
+            _server_update_log("[2/3] Syncing Python server dependencies...")
+            proc = subprocess.run(
+                [sys.executable, "-m", "pip", "install", "-q", "-r", str(req_file)],
+                capture_output=True,
+                text=True,
+                timeout=180,
+            )
+            if proc.returncode != 0:
+                _server_update_log(f"  pip warning: {(proc.stderr or proc.stdout).strip()[:200]}")
+
+        _server_update_log("[3/3] Update installed! Restarting Ubuntu FrameLink Server...")
+        with _server_update_lock:
+            _server_update_state["updating"] = False
+            _server_update_state["restarting"] = True
+            _server_update_state["update_available"] = False
+            _server_update_state["up_to_date"] = True
+            _server_update_state["error"] = None
+
+        time.sleep(1.5)
+        logger.info("Triggering graceful SIGTERM for systemd auto-restart after self-update")
+        os.kill(os.getpid(), signal.SIGTERM)
+    except Exception as exc:
+        logger.exception("Ubuntu server self-update failed")
+        with _server_update_lock:
+            _server_update_state["updating"] = False
+            _server_update_state["restarting"] = False
+            _server_update_state["error"] = str(exc)
+
+
+@app.get("/api/system/update/status")
+def system_update_status() -> dict[str, Any]:
+    with _server_update_lock:
+        return dict(_server_update_state)
+
+
+@app.post("/api/system/update/check")
+def system_update_check() -> dict[str, Any]:
+    with _server_update_lock:
+        if not _server_update_state["checking"] and not _server_update_state["updating"]:
+            _server_update_state["checking"] = True
+            _server_update_state["error"] = None
+            _server_update_state["status_msg"] = "Checking GitHub Releases..."
+            threading.Thread(target=_run_server_update_check, daemon=True).start()
+        return dict(_server_update_state)
+
+
+@app.post("/api/system/update/apply")
+def system_update_apply(force: bool = False) -> dict[str, Any]:
+    st = engine.get_status()
+    busy_live = (
+        st["recording"]["active"]
+        or st["streaming"]["landscape"]["active"]
+        or st["streaming"]["portrait"]["active"]
+    )
+    if busy_live and not force:
+        raise HTTPException(
+            status_code=409,
+            detail="Stop active recording/streaming before updating the Ubuntu server (or pass force=true).",
+        )
+    with _server_update_lock:
+        if _server_update_state["updating"] or _server_update_state["restarting"]:
+            return dict(_server_update_state)
+        _server_update_state["updating"] = True
+        _server_update_state["restarting"] = False
+        _server_update_state["error"] = None
+        _server_update_state["logs"] = []
+        _server_update_state["status_msg"] = "Starting Ubuntu server update..."
+        threading.Thread(target=_run_server_update_apply, daemon=True).start()
+        return dict(_server_update_state)
 
 
 # Mount uploaded media overlays at /media so /assets remains reserved for Vite's frontend bundle

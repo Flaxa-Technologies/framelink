@@ -117,7 +117,26 @@ export const api = {
       headers: jsonHeaders,
       body: JSON.stringify(payload),
     }),
+
+  getServerUpdateStatus: () => req<ServerUpdateState>(serverUrl("/api/system/update/status")),
+  checkServerUpdate: () => req<ServerUpdateState>(serverUrl("/api/system/update/check"), { method: "POST" }),
+  applyServerUpdate: (force = false) =>
+    req<ServerUpdateState>(serverUrl(`/api/system/update/apply?force=${force ? "true" : "false"}`), { method: "POST" }),
 };
+
+export interface ServerUpdateState {
+  current_version: string;
+  latest_version: string;
+  update_available: boolean;
+  up_to_date: boolean;
+  checking: boolean;
+  updating: boolean;
+  restarting: boolean;
+  status_msg: string;
+  release_notes: string;
+  error: string | null;
+  logs: string[];
+}
 
 // Local Rust Desktop Runtime IPC (available when running inside FrameLink.exe / FrameLinkSetup.exe)
 export interface LocalAudioState {

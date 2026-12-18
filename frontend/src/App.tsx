@@ -622,13 +622,18 @@ function StudioApp() {
     File: [
       { label: "Recordings & Offline Compressor...", icon: <Film className="w-3.5 h-3.5" />, onClick: () => { reloadAll(); setShowRecordings(true); } },
       { label: "Studio Settings...", icon: <Settings className="w-3.5 h-3.5" />, onClick: () => setShowSettings(true) },
+      { divider: true },
       ...(desktop
-        ? [
-            { divider: true },
-            { label: "Setup Ubuntu Server (SSH Wizard)...", icon: <Server className="w-3.5 h-3.5" />, onClick: () => setShowUbuntuSetup(true) },
-            { label: "Check for Updates...", icon: <Download className="w-3.5 h-3.5" />, onClick: () => { localApi.checkUpdate(); setShowUpdater(true); } },
-          ]
+        ? [{ label: "Setup Ubuntu Server (SSH Wizard)...", icon: <Server className="w-3.5 h-3.5" />, onClick: () => setShowUbuntuSetup(true) }]
         : []),
+      {
+        label: "Check for Updates (Windows & Ubuntu)...",
+        icon: <Download className="w-3.5 h-3.5" />,
+        onClick: () => {
+          if (desktop) localApi.checkUpdate().catch(() => {});
+          setShowUpdater(true);
+        },
+      },
     ],
     Edit: [
       { label: "Add Image Source", icon: <Plus className="w-3.5 h-3.5" />, onClick: () => addSource("image") },
@@ -731,7 +736,7 @@ function StudioApp() {
             </span>
           )}
           <span className="font-semibold text-[#cbd2de]">FrameLink</span>
-          <span className="font-mono">v{local?.app_version || "1.2.0"}</span>
+          <span className="font-mono">v{local?.app_version || "1.2.1"}</span>
         </div>
       </nav>
 
@@ -1504,8 +1509,13 @@ function StudioApp() {
         />
       )}
 
-      {desktop && showUpdater && local && (
-        <UpdaterModal updater={local.updater} onClose={() => setShowUpdater(false)} />
+      {showUpdater && (
+        <UpdaterModal
+          desktop={desktop}
+          serverConnected={wsOk || Boolean(config)}
+          updater={local?.updater || null}
+          onClose={() => setShowUpdater(false)}
+        />
       )}
     </div>
   );

@@ -52,6 +52,15 @@ pub fn is_newer_version(remote: &str, local: &str) -> bool {
     parse_semver(remote) > parse_semver(local)
 }
 
+fn build_https_agent(connect_secs: u64, total_secs: u64) -> Result<ureq::Agent, String> {
+    let tls = native_tls::TlsConnector::new().map_err(|e| format!("TLS init error: {}", e))?;
+    Ok(ureq::AgentBuilder::new()
+        .tls_connector(Arc::new(tls))
+        .timeout_connect(Duration::from_secs(connect_secs))
+        .timeout(Duration::from_secs(total_secs))
+        .build())
+}
+
 pub fn spawn_check_for_updates(state: Arc<Mutex<UpdateState>>, silent: bool) {
     {
         let mut g = state.lock().unwrap();
@@ -66,10 +75,17 @@ pub fn spawn_check_for_updates(state: Arc<Mutex<UpdateState>>, silent: bool) {
     }
 
     thread::spawn(move || {
-        let agent = ureq::AgentBuilder::new()
-            .timeout_connect(Duration::from_secs(6))
-            .timeout(Duration::from_secs(12))
-            .build();
+        let agent = match build_https_agent(6, 15) {
+            Ok(a) => a,
+            Err(e) => {
+                let mut g = state.lock().unwrap();
+                g.checking = false;
+                if !silent {
+                    g.error = Some(e);
+                }
+                return;
+            }
+        };
         let res = agent
             .get(RELEASES_API_URL)
             .set("Accept", "application/vnd.github+json")
@@ -170,10 +186,7 @@ pub fn spawn_apply_self_update(state: Arc<Mutex<UpdateState>>, rel: ReleaseInfo)
                 dir.join("FrameLink.update.exe")
             };
 
-            let agent = ureq::AgentBuilder::new()
-                .timeout_connect(Duration::from_secs(10))
-                .timeout(Duration::from_secs(300))
-                .build();
+            let agent = build_https_agent(10, 300)?;
             let resp = agent
                 .get(&rel.exe_download_url)
                 .set("User-Agent", &format!("FrameLink/{}", APP_VERSION))

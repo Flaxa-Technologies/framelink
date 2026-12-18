@@ -1,6 +1,6 @@
 [package]
 name = "framelink-client"
-version = "1.2.0"
+version = "1.2.1"
 edition = "2021"
 
 [[bin]]
@@ -15,6 +15,7 @@ path = "src/bin/setup.rs"
 tao = "0.34"
 wry = "0.54"
 ureq = { version = "2.10", default-features = false, features = ["json", "native-tls"] }
+native-tls = "0.2"
 tungstenite = { version = "0.24", default-features = false, features = ["handshake"] }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
