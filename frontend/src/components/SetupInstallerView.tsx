@@ -6,7 +6,7 @@ import { UbuntuSetupWizard } from "./UbuntuSetupModal";
 export const SetupInstallerView: React.FC = () => {
   const [phase, setPhase] = useState<"options" | "ubuntu" | "done">("options");
   const [installDir, setInstallDir] = useState("");
-  const [version, setVersion] = useState("1.5.0");
+  const [version, setVersion] = useState("1.6.0");
   const [desktopShortcut, setDesktopShortcut] = useState(true);
   const [startMenuShortcut, setStartMenuShortcut] = useState(true);
   const [registerUninstall, setRegisterUninstall] = useState(true);

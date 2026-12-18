@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import {
+  AppWindow,
   ArrowDown,
   ArrowDownToLine,
   ArrowUp,
@@ -67,6 +68,7 @@ import { SetupInstallerView } from "./components/SetupInstallerView";
 import { ShortcutsModal } from "./components/ShortcutsModal";
 import { UbuntuSetupWizard } from "./components/UbuntuSetupModal";
 import { UpdaterModal } from "./components/UpdaterModal";
+import { WindowCaptureModal } from "./components/WindowCaptureModal";
 import type {
   AssetItem,
   DevicesInfo,
@@ -137,6 +139,7 @@ function StudioApp() {
   const [showShortcuts, setShowShortcuts] = useState(false);
   const [showUbuntuSetup, setShowUbuntuSetup] = useState(false);
   const [showUpdater, setShowUpdater] = useState(false);
+  const [showWindowCapture, setShowWindowCapture] = useState(false);
   const [openMenu, setOpenMenu] = useState<string | null>(null);
   const [ctxMenu, setCtxMenu] = useState<{ x: number; y: number; items: ContextMenuItem[] } | null>(null);
 
@@ -660,6 +663,7 @@ function StudioApp() {
     Tools: [
       ...(desktop
         ? [
+            { label: "Game / Window Capture → Capture Card...", icon: <AppWindow className="w-3.5 h-3.5" />, onClick: () => setShowWindowCapture(true) },
             { label: "Windows Audio Router (Mic + Y-Splitter)...", icon: <Headphones className="w-3.5 h-3.5" />, onClick: () => setShowAudioRouter(true) },
             { label: "Customize On-Game Chat HUD...", icon: <Palette className="w-3.5 h-3.5" />, onClick: () => setShowChatHudModal(true) },
             { label: "Global Windows Shortcuts...", icon: <Keyboard className="w-3.5 h-3.5" />, onClick: () => setShowShortcuts(true) },
@@ -744,7 +748,7 @@ function StudioApp() {
             </span>
           )}
           <span className="font-semibold text-[#cbd2de]">FrameLink</span>
-          <span className="font-mono">v{local?.app_version || "1.5.0"}</span>
+          <span className="font-mono">v{local?.app_version || "1.6.0"}</span>
         </div>
       </nav>
 
@@ -821,6 +825,16 @@ function StudioApp() {
 
           {desktop ? (
             <>
+              <button
+                onClick={() => setShowWindowCapture(true)}
+                className={`flex items-center gap-1 px-2 py-1 app-btn ${
+                  local?.window_capture?.cfg.enabled ? "!bg-[#15803d]/40 !border-[#22c55e] !text-[#86efac]" : ""
+                }`}
+                title="Capture ONLY a specific Game or Window to your Capture Card (Single-Monitor Privacy Mode)"
+              >
+                <AppWindow className="w-3.5 h-3.5" />
+                {local?.window_capture?.cfg.enabled ? "Game Capture ●" : "Game Capture"}
+              </button>
               <button
                 onClick={() => setShowAudioRouter(true)}
                 className={`flex items-center gap-1 px-2 py-1 app-btn ${
@@ -1189,6 +1203,19 @@ function StudioApp() {
           <div className="dock-header">
             <span>Sources</span>
             <div className="flex items-center gap-0.5">
+              {desktop && (
+                <button
+                  onClick={() => setShowWindowCapture(true)}
+                  className={`px-1.5 py-0.25 rounded-[2px] border text-[10px] ${
+                    local?.window_capture?.cfg.enabled
+                      ? "bg-[#15803d]/50 border-[#22c55e] text-[#86efac]"
+                      : "bg-[#1b1e24] hover:bg-[#383e4b] border-[#3a404d] text-[#93c5fd]"
+                  }`}
+                  title="Select a specific Game or Window to send to your Capture Card"
+                >
+                  +Game
+                </button>
+              )}
               {(["image", "text", "browser", "video"] as const).map((t) => (
                 <button
                   key={t}
@@ -1541,6 +1568,14 @@ function StudioApp() {
 
       {desktop && showAudioRouter && local && (
         <AudioRouterModal audio={local.audio} onToast={showToast} onClose={() => setShowAudioRouter(false)} />
+      )}
+
+      {desktop && showWindowCapture && local?.window_capture && (
+        <WindowCaptureModal
+          wincap={local.window_capture}
+          onToast={showToast}
+          onClose={() => setShowWindowCapture(false)}
+        />
       )}
 
       {desktop && showChatHudModal && local && (

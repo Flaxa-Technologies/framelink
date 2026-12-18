@@ -57,7 +57,7 @@ async def lifespan(app: FastAPI):
     engine.shutdown()
 
 
-SERVER_VERSION = "1.5.0"
+SERVER_VERSION = "1.6.0"
 GITHUB_RELEASES_API = "https://api.github.com/repos/Flaxa-Technologies/framelink/releases/latest"
 
 app = FastAPI(title="FrameLink", version=SERVER_VERSION, lifespan=lifespan)

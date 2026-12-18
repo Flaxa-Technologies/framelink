@@ -262,6 +262,42 @@ export interface HudConfig {
   corner_radius: number;
 }
 
+export interface LocalWindowCaptureState {
+  cfg: {
+    enabled: boolean;
+    target_hwnd: number;
+    target_title: string;
+    target_monitor: string;
+    client_area_only: boolean;
+    stretch_fill: boolean;
+    auto_switch_display: boolean;
+  };
+  status: {
+    active: boolean;
+    projecting_title: string;
+    monitor_name: string;
+    needs_extend: boolean;
+    status_msg: string;
+    error: string | null;
+  };
+  monitors: Array<{
+    id: string;
+    name: string;
+    x: number;
+    y: number;
+    width: number;
+    height: number;
+    is_primary: boolean;
+  }>;
+  windows: Array<{
+    hwnd: number;
+    title: string;
+    process_name: string;
+    width: number;
+    height: number;
+  }>;
+}
+
 export interface LocalState {
   app_version: string;
   server_addr: string;
@@ -271,6 +307,7 @@ export interface LocalState {
   updater: LocalUpdaterState;
   ubuntu_setup: LocalUbuntuSetupState;
   media?: LocalMediaState;
+  window_capture?: LocalWindowCaptureState;
   hotkeys: {
     actions: LocalHotkeyAction[];
     scenes: Record<string, { combo: string; raw: string }>;
@@ -351,6 +388,13 @@ export const localApi = {
     req("/local/media/delete-file", { method: "POST", headers: jsonHeaders, body: JSON.stringify({ path }) }),
   mediaOpenFolder: (path?: string) =>
     req("/local/media/open-folder", { method: "POST", headers: jsonHeaders, body: JSON.stringify({ path: path || "" }) }),
+
+  // Native Win32 DWM GPU Window / Game Capture Projector
+  wincapRefresh: () => req<LocalWindowCaptureState>("/local/wincap/refresh", { method: "POST" }),
+  wincapConfig: (patch: Record<string, unknown>) =>
+    req("/local/wincap/config", { method: "POST", headers: jsonHeaders, body: JSON.stringify(patch) }),
+  wincapDisplayMode: (mode: "extend" | "clone") =>
+    req("/local/wincap/display-mode", { method: "POST", headers: jsonHeaders, body: JSON.stringify({ mode }) }),
 };
 
 export function fmtDuration(sec: number): string {

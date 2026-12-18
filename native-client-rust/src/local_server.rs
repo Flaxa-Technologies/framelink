@@ -21,6 +21,7 @@ use crate::ubuntu_setup::{
 };
 use crate::ui_assets::{read_http_request, serve_static_asset, write_http_response, write_json};
 use crate::updater::{spawn_apply_self_update, spawn_check_for_updates, UpdateState, APP_VERSION};
+use crate::window_capture::{switch_display_mode, SharedWindowCapture};
 
 #[derive(Clone, Debug)]
 pub enum AppEvent {
@@ -63,6 +64,7 @@ pub struct AppRuntime {
     pub updater: Arc<Mutex<UpdateState>>,
     pub ubuntu: Arc<Mutex<UbuntuSetupState>>,
     pub media: Arc<LocalMediaState>,
+    pub win_cap: Arc<SharedWindowCapture>,
     pub hud: Mutex<HudState>,
     pub toast: Mutex<(u64, String)>,
     pub proxy: EventLoopProxy<AppEvent>,
@@ -95,6 +97,13 @@ impl AppRuntime {
             p.splitter_gain = acfg.splitter_gain;
         }
         p.download_dir = self.media.download_dir.lock().unwrap().clone();
+        {
+            let wc = self.win_cap.cfg.lock().unwrap();
+            p.wc_target_monitor = wc.target_monitor.clone();
+            p.wc_client_area_only = wc.client_area_only;
+            p.wc_stretch_fill = wc.stretch_fill;
+            p.wc_auto_switch_display = wc.auto_switch_display;
+        }
         {
             let hk = self.hotkeys.lock().unwrap();
             p.shortcuts = hk.actions.clone();
@@ -247,6 +256,7 @@ impl AppRuntime {
             },
             "ubuntu_setup": ubu,
             "media": self.media.to_json(),
+            "window_capture": self.win_cap.to_json(),
             "hotkeys": {
                 "actions": actions_json,
                 "scenes": scenes_map,
@@ -546,6 +556,34 @@ pub fn start_local_ipc_server(rt: Arc<AppRuntime>) -> u16 {
                                 let _ = std::process::Command::new("explorer").arg(&path).spawn();
                             }
                         }
+                        write_json(&mut s, 200, &json!({ "ok": true }));
+                    }
+                    ("POST", "/local/wincap/refresh") => {
+                        rt_c.win_cap.refresh_lists();
+                        write_json(&mut s, 200, &rt_c.win_cap.to_json());
+                    }
+                    ("POST", "/local/wincap/config") => {
+                        rt_c.win_cap.update_cfg(|c| {
+                            if let Some(v) = body_json["enabled"].as_bool() { c.enabled = v; }
+                            if let Some(v) = body_json["target_hwnd"].as_u64() { c.target_hwnd = v; }
+                            if let Some(v) = body_json["target_title"].as_str() { c.target_title = v.to_string(); }
+                            if let Some(v) = body_json["target_monitor"].as_str() { c.target_monitor = v.to_string(); }
+                            if let Some(v) = body_json["client_area_only"].as_bool() { c.client_area_only = v; }
+                            if let Some(v) = body_json["stretch_fill"].as_bool() { c.stretch_fill = v; }
+                            if let Some(v) = body_json["auto_switch_display"].as_bool() { c.auto_switch_display = v; }
+                        });
+                        rt_c.persist_prefs();
+                        write_json(&mut s, 200, &json!({ "ok": true }));
+                    }
+                    ("POST", "/local/wincap/display-mode") => {
+                        let mode = body_json["mode"].as_str().unwrap_or("").to_string();
+                        let wc_c = rt_c.win_cap.clone();
+                        thread::spawn(move || {
+                            switch_display_mode(&mode);
+                            thread::sleep(Duration::from_millis(1000));
+                            wc_c.refresh_lists();
+                            wc_c.generation.fetch_add(1, Ordering::SeqCst);
+                        });
                         write_json(&mut s, 200, &json!({ "ok": true }));
                     }
                     _ => {

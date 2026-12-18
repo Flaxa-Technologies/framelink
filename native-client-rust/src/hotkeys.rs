@@ -208,6 +208,10 @@ pub struct ClientPrefs {
     pub splitter_gain: f32,
     pub mic_noise_gate_db: f32,
     pub download_dir: String,
+    pub wc_target_monitor: String,
+    pub wc_client_area_only: bool,
+    pub wc_stretch_fill: bool,
+    pub wc_auto_switch_display: bool,
     pub dock_height: f32,
     pub preview_fps: u32,
     pub chat_platform: String,
@@ -251,6 +255,10 @@ pub fn load_client_prefs(path: &Path) -> ClientPrefs {
         splitter_gain: 1.0,
         mic_noise_gate_db: -90.0,
         download_dir: String::new(),
+        wc_target_monitor: String::new(),
+        wc_client_area_only: true,
+        wc_stretch_fill: false,
+        wc_auto_switch_display: true,
         dock_height: 248.0,
         preview_fps: 20,
         chat_platform: "youtube".into(),
@@ -309,6 +317,10 @@ pub fn load_client_prefs(path: &Path) -> ClientPrefs {
                     }
                 }
                 "download_dir" if !val.is_empty() => prefs.download_dir = val.to_string(),
+                "wc_target_monitor" => prefs.wc_target_monitor = val.to_string(),
+                "wc_client_area_only" => prefs.wc_client_area_only = val != "false",
+                "wc_stretch_fill" => prefs.wc_stretch_fill = val == "true",
+                "wc_auto_switch_display" => prefs.wc_auto_switch_display = val != "false",
                 "mic_noise_gate_db" => {
                     if let Ok(g) = val.parse::<f32>() {
                         prefs.mic_noise_gate_db = g.clamp(-90.0, -15.0);
@@ -384,7 +396,7 @@ pub fn load_client_prefs(path: &Path) -> ClientPrefs {
 
 pub fn save_client_prefs(path: &Path, prefs: &ClientPrefs) {
     let mut out = format!(
-        "server={}\nmic_enabled={}\nmic_device={}\nmic_gain={:.2}\nmic_muted={}\nmic_compressor={}\nroute_mic_to_hdmi={}\nsend_mic_to_ubuntu={}\nsplitter_enabled={}\nloopback_device={}\nhdmi_target_device={}\nsend_desktop_to_ubuntu={}\nsplitter_gain={:.2}\nmic_noise_gate_db={:.0}\ndownload_dir={}\ndock_height={:.0}\npreview_fps={}\nchat_platform={}\nchat_target={}\nchat_hud_opacity={:.2}\nchat_hud_bg_color={}\nchat_hud_msg_bg_color={}\nchat_hud_msg_bg_opacity={:.2}\nchat_hud_text_color={}\nchat_hud_author_color={}\nchat_hud_use_custom_author_color={}\nchat_hud_border_color={}\nchat_hud_show_border={}\nchat_hud_text_shadow={}\nchat_hud_font_size={:.0}\nchat_hud_font_bold={}\nchat_hud_compact={}\nchat_hud_show_badges={}\nchat_hud_show_stats={}\nchat_hud_align={}\nchat_hud_corner_radius={:.0}\n",
+        "server={}\nmic_enabled={}\nmic_device={}\nmic_gain={:.2}\nmic_muted={}\nmic_compressor={}\nroute_mic_to_hdmi={}\nsend_mic_to_ubuntu={}\nsplitter_enabled={}\nloopback_device={}\nhdmi_target_device={}\nsend_desktop_to_ubuntu={}\nsplitter_gain={:.2}\nmic_noise_gate_db={:.0}\ndownload_dir={}\nwc_target_monitor={}\nwc_client_area_only={}\nwc_stretch_fill={}\nwc_auto_switch_display={}\ndock_height={:.0}\npreview_fps={}\nchat_platform={}\nchat_target={}\nchat_hud_opacity={:.2}\nchat_hud_bg_color={}\nchat_hud_msg_bg_color={}\nchat_hud_msg_bg_opacity={:.2}\nchat_hud_text_color={}\nchat_hud_author_color={}\nchat_hud_use_custom_author_color={}\nchat_hud_border_color={}\nchat_hud_show_border={}\nchat_hud_text_shadow={}\nchat_hud_font_size={:.0}\nchat_hud_font_bold={}\nchat_hud_compact={}\nchat_hud_show_badges={}\nchat_hud_show_stats={}\nchat_hud_align={}\nchat_hud_corner_radius={:.0}\n",
         prefs.server_addr.trim(),
         prefs.mic_enabled,
         prefs.mic_device,
@@ -400,6 +412,10 @@ pub fn save_client_prefs(path: &Path, prefs: &ClientPrefs) {
         prefs.splitter_gain,
         prefs.mic_noise_gate_db,
         prefs.download_dir,
+        prefs.wc_target_monitor,
+        prefs.wc_client_area_only,
+        prefs.wc_stretch_fill,
+        prefs.wc_auto_switch_display,
         prefs.dock_height,
         prefs.preview_fps,
         prefs.chat_platform,

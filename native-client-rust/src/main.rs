@@ -9,6 +9,7 @@ mod local_server;
 mod ubuntu_setup;
 mod ui_assets;
 mod updater;
+mod window_capture;
 mod wv2_loader;
 
 use std::path::PathBuf;
@@ -38,6 +39,7 @@ use local_server::{start_local_ipc_server, AppEvent, AppRuntime, HudState};
 use ubuntu_setup::UbuntuSetupState;
 use ui_assets::{decode_window_icon, low_ram_webview_args, webview_data_dir};
 use updater::{spawn_check_for_updates, UpdateState};
+use window_capture::{spawn_window_capture_supervisor, SharedWindowCapture};
 
 fn resolve_prefs_path() -> PathBuf {
     // Always store settings in %AppData%\FrameLink\settings.ini (never inside Downloads or exe folder!)
@@ -408,6 +410,14 @@ fn main() {
     if !prefs.download_dir.trim().is_empty() {
         *media.download_dir.lock().unwrap() = prefs.download_dir.clone();
     }
+    let win_cap = SharedWindowCapture::new();
+    win_cap.update_cfg(|c| {
+        c.target_monitor = prefs.wc_target_monitor.clone();
+        c.client_area_only = prefs.wc_client_area_only;
+        c.stretch_fill = prefs.wc_stretch_fill;
+        c.auto_switch_display = prefs.wc_auto_switch_display;
+    });
+    let wc_stop = Arc::new(AtomicBool::new(false));
 
     let hud_state = HudState {
         visible: false,
@@ -445,6 +455,7 @@ fn main() {
         updater: updater.clone(),
         ubuntu,
         media,
+        win_cap: win_cap.clone(),
         hud: Mutex::new(hud_state),
         toast: Mutex::new((0, String::new())),
         proxy,
@@ -452,6 +463,7 @@ fn main() {
 
     // Background supervisors
     spawn_audio_routing_supervisor(audio.clone(), net.clone());
+    spawn_window_capture_supervisor(win_cap.clone(), wc_stop.clone());
     let (hk_tx, hk_rx) = mpsc::channel();
     spawn_global_hotkey_thread(hk_bindings, hk_paused, net.clone(), hk_tx);
     spawn_hotkey_executor(rt.clone(), hk_rx);
@@ -495,6 +507,7 @@ fn main() {
                 if let WindowEvent::CloseRequested = event {
                     if window_id == main_id {
                         rt.persist_prefs();
+                        wc_stop.store(true, Ordering::Relaxed);
                         rt.net.stop_flag.store(true, Ordering::Relaxed);
                         hud_slot = None;
                         *control_flow = ControlFlow::Exit;
